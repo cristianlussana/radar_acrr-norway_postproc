@@ -1,0 +1,128 @@
+# Design notes
+
+## 1. Input
+
+* Daily files `YYYY/MM/norway.mos.sri-acrr-1h.<processing>.utm33-1000.YYYYMMDD.nc`
+  under `/lustre/storeB/project/remotesensing/radar/acrr-norway/`.
+* `lwe_precipitation_rate(time, Yc, Xc)`, float32, 1869 x 1554 at 1 km (UTM33).
+  One value = accumulation over one hour, so mm/h = mm.
+* `time_bnds` gives the accumulation interval. **Hours are selected with
+  `time_bnds`, never with `time` alone** (a window usually spans two files).
+  Expected convention: `[t - 1h, t]` (checked by `tools/sanity_check.py`).
+* `_FillValue` = no coverage, which is not the same as 0 mm. This difference
+  is kept at every step.
+* `mosaic_info:nodes` / `missing_nodes`: the radars in the composite. No
+  external history of radar changes is available, so it is reconstructed
+  from these attributes and from the data (section 4).
+
+## 2. Window convention
+
+* User gives `date1`, `date2` (`%Y-%m-%dT%H`, UTC). An hour belongs to the window
+  if its interval `[tb0, tb1]` lies inside `[date1, date2]`.
+  A 24 h window has 24 hourly steps.
+* Default window 06-06 UTC (the gauge "precipitation day" in Norway); the label is
+  the end time.
+* Windows are not silently rescaled for missing hours: `n_valid_hours` is always
+  written, and amount statistics are set to missing below a minimum.
+
+## 3. Quality control (radar-only)
+
+Output is **flags + quality fractions**, not only a binary mask, so strictness can be
+chosen at training time and quality layers can also be used as predictors.
+
+1. **Static masks per epoch** (from the archive climatology):
+   * clutter / anaprop: wet frequency much higher than neighbourhood (ratio to
+     spatial median filter);
+   * blockage / shadowing: wet frequency or mean much lower than neighbourhood
+     (radial sectors);
+   * coverage: low availability, far from all radars (overshooting).
+2. **Frame (hour) checks**: missing nodes, implausible jumps of wet-area fraction or
+   domain mean compared with neighbouring hours, rings, radial spokes (RLAN),
+   mosaic seams. A rejected hour is set to missing, not 0.
+3. **Temporal / spatial consistency** (uses neighbouring hours, so each window is
+   read with a buffer of a few hours on both sides):
+   * isolated objects in time and space (speckle, single-hour echoes);
+   * stationary echoes that persist without advection (sea clutter, anaprop);
+   * optional: advection consistency (optical flow).
+
+## 4. Non-stationarity (calibration drift, network changes)
+
+* A calibration offset of D dB multiplies Z by a fixed factor. Through Z = aR^b this is
+  about a multiplicative factor on R, per radar. So:
+  * invariant: ranks/percentiles, ratios (max-hour / total, top-3-hours share),
+    timing (hour of max, temporal centroid), normalised spatial patterns;
+  * fairly robust: wet-hour counts at thresholds well above the noise floor
+    (several thresholds: e.g. 0.2, 0.5, 1, 2 mm/h);
+  * least robust: raw totals and intensities (kept anyway, together with their
+    normalised versions).
+* **Per-pixel quantile normalisation**: daily totals as percentiles (or standard
+  normal scores, SPI-like) relative to a per-pixel reference distribution from a
+  moving seasonal window (e.g. ±45 days) within the same epoch. Wet-day probability
+  and wet-day amounts are handled separately (zero inflation).
+* **Epochs**: from the inventory node history plus change points in monthly per-pixel
+  series (wet frequency, mean intensity).
+* Reference distributions are stored as **per-pixel histograms with fixed log-spaced
+  bins** (monthly, int32). These can be summed across months and array tasks and fit
+  in a few hundred MB. Percentiles are interpolated from the histograms. Keeping
+  2.9 M pixels x 365 days of raw values in memory would not fit in 2 GB.
+
+## 5. Statistics per window (first set)
+
+| group | variables |
+|---|---|
+| availability / QC | `n_valid_hours`, `qc_fraction`, `flags` |
+| amounts | `total`, `max_1h`, `total_pct` (percentile), `total_z` |
+| occurrence | `n_wet_ge_{0.2,0.5,1,2}` |
+| temporal structure | `n_spells`, `longest_spell`, `hour_of_max`, `time_centroid`, `conc_max_over_total` |
+| spatial context | neighbourhood wet fraction / mean (radii e.g. 5, 10, 25 km) |
+
+Statistics are registered in a small registry, so new ones are easy to add.
+
+## 6. Outputs and target grids
+
+* All output under `/lustre/storeB/project/metkl/klinogrid/archive/radar_acrr-norway_postproc/`
+  (`sanity/`, later `daily/`, `climatology/`, `masks/`, `zarr/`, `logs/`).
+* Core: native 1 km UTM33 grid, one CF-netCDF per window in `YYYY/MM/` folders
+  (< ~150 files per folder), written to `*.tmp` and then renamed. Conversion to
+  zarr is a separate step.
+* Aggregation step (separate): to 2.5 km / other grids (area-weighted means and
+  fractions; needs pyproj if the target grid uses another projection) and to
+  station points (neighbourhood statistics within several radii, robust to
+  small position errors).
+
+## 7. Running on PPI
+
+* numpy + netCDF4 at the core (available in the PPI python module); other
+  dependencies optional, checked with `tools/sanity_check.py env`.
+* SGE array jobs, one task = one month, at most ~2 GB memory: read hour by hour
+  and update running accumulators. One hour of the full grid is ~11.6 MB, so even
+  48 h plus a buffer is < 1 GB.
+* Restartable: skip existing outputs; missing inputs are logged, not fatal.
+* Logs in `$OUT/logs/YYYY/`, SGE `-o /dev/null`.
+
+## 8. Planned layout
+
+```
+src/acrr_norway/
+  io.py          file discovery, hour selection by time_bnds, missing hours/nodes
+  qc/static.py   epoch masks
+  qc/frame.py    hour-level checks
+  qc/temporal.py neighbouring-hour checks
+  climatology.py per-pixel histograms, epochs
+  normalize.py   percentile / z transforms
+  stats.py       window statistics registry
+  aggregate.py   to target grids and stations
+  cli.py         scan | build-masks | build-clim | compute | aggregate
+jobs/            SGE scripts
+tools/           standalone checks
+```
+
+## 9. Roadmap
+
+1. Archive sanity check (this commit): grid, time convention, node history, gaps,
+   noise floor.
+2. `io.py` + unfiltered window statistics, daily netCDF writer, one-month job.
+3. Monthly per-pixel histograms and availability; static masks; epoch detection.
+4. Frame and temporal QC.
+5. Quantile normalisation.
+6. Aggregation to target grids/stations; zarr export.
