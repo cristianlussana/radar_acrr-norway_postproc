@@ -15,6 +15,33 @@
   external history of radar changes is available, so it is reconstructed
   from these attributes and from the data (section 4).
 
+## 1b. Archive facts (sanity check, Dec 2026)
+
+* 6096 daily files 2010-01-01 .. 2026-12-04, identical grid in all files,
+  `time_bnds` = `[t - 1h, t]` everywhere; about 1% of hours missing, gaps of up to 2 days,
+  files with fewer than 24 steps are common.
+* Other products in the same folders (`nohur0.mos...`, `nohur6.mos...` on 2017-08-15):
+  only the exact `norway.mos...` product name is read.
+* Two value formats, detected **per file** (they alternate between 2017-07-25 and 2017-08-21):
+  * old (2010-01-01 .. 2017-07-24): units `mm`, continuous values (1e-4 mm), no
+    `mosaic_info`; 9-13 % of covered pixels have 0 < value < 0.1;
+  * new (from 2017-07-25): units `mm/h`, 8-bit log levels `0.1 * 1.02467**k`,
+    k = 0..253 (0.1 .. 47.62 mm/h), 0 = no echo, `mosaic_info` with radar list.
+  * Old values are mapped on the new levels by default (`harmonize`), so the detection
+    floor (0.1), the resolution (2.5 %) and the ceiling (47.62) are the same everywhere.
+* 47.62 mm/h is a saturation value; isolated pixels at the top levels are typical
+  bad data (e.g. 46.5 and 47.6 mm/h on 2026-12-03 while everything else is < 12).
+* 2023-09-21..29: empty `time:units` (epoch seconds assumed and checked); 2023-09-20 missing.
+* Radar network (node lists are per **day**, not per hour):
+  2017-07-25 9-10 radars; 2017-09-20 Andøya (`noand`) added; `norsg` listed as missing
+  from mid-2023 and operational from about 2025-08-23. Single radars are missing on
+  1-60 days per year. Coverage before 2017 grows (no-coverage share 70 % in 2010,
+  60 % in 2014, 57 % in 2026) and can only be derived from the data.
+* **The coverage mask does not shrink when a radar is missing** (58.31 % fill on
+  2022-01-14/15/16 with Andøya and Hægebostad missing): areas covered only by the
+  missing radar report 0 mm. Outage detection (radar footprints learned from days
+  with/without each radar, then hourly checks) is therefore a core part of the QC.
+
 ## 2. Window convention
 
 * User gives `date1`, `date2` (`%Y-%m-%dT%H`, UTC). An hour belongs to the window
@@ -119,10 +146,11 @@ tools/           standalone checks
 
 ## 9. Roadmap
 
-1. Archive sanity check (this commit): grid, time convention, node history, gaps,
-   noise floor.
-2. `io.py` + unfiltered window statistics, daily netCDF writer, one-month job.
-3. Monthly per-pixel histograms and availability; static masks; epoch detection.
-4. Frame and temporal QC.
+1. Archive sanity check. (done)
+2. Reader (strict product, per-file format detection, harmonisation, window selection
+   across files) and monthly per-pixel scan (`python -m acrr_norway scan`).
+3. From the scans: coverage per epoch, radar footprints from `node_absent_wet`,
+   static clutter/blockage masks, epoch detection.
+4. Daily window statistics + netCDF writer, with frame, outage and temporal QC.
 5. Quantile normalisation.
 6. Aggregation to target grids/stations; zarr export.

@@ -7,7 +7,7 @@ for ML models of near-surface fields on 1 km, 2.5 km grids and station points.
 
 Radar-only: no gauges, NWP or satellite data are used in the pipeline.
 
-Status: design + archive sanity checks. See [docs/design.md](docs/design.md).
+Status: archive sanity checks, reader, monthly scan. See [docs/design.md](docs/design.md).
 
 ## Quick start on PPI
 
@@ -20,3 +20,14 @@ qsub -t 17 jobs/sanity_inventory.sh        # one year (2026) as a test
 qsub jobs/sanity_inventory.sh              # all years 2010-2026
 python3 tools/sanity_check.py summary --out /lustre/storeB/project/metkl/klinogrid/archive/radar_acrr-norway_postproc/sanity
 ```
+
+## Reader and monthly scan
+
+```bash
+export PYTHONPATH=~/projects/radar_acrr-norway_postproc/src
+python3 -m acrr_norway hours --start 2026-12-03T06 --end 2026-12-04T06   # check a window
+qsub -t 145 jobs/scan_month.sh        # one month (task = (YYYY-2010)*12 + MM, 145 = 2022-01)
+qsub jobs/scan_month.sh               # 2010-01 .. 2026-12
+```
+
+Tests (synthetic files): `PYTHONPATH=src:tests python3 -m pytest -q tests`

@@ -142,12 +142,16 @@ def read_file_meta(path: str):
                 rec["y0"], rec["y1"] = int(y[0]), int(y[-1])
             if "time" in nc.variables and rec["ntime"] > 0:
                 tv = nc.variables["time"]
-                rec["time_units"] = getattr(tv, "units", "")
-                secs = to_epoch_seconds(tv[:], rec["time_units"])
+                units = getattr(tv, "units", "") or ""
+                rec["time_units"] = units
+                if not units.strip():  # seen in 2023-09-21..29
+                    units = "seconds since 1970-01-01 00:00:00"
+                    rec["time_units"] = "MISSING (epoch seconds assumed)"
+                secs = to_epoch_seconds(tv[:], units)
                 rec["t_first"], rec["t_last"] = iso(secs[0]), iso(secs[-1])
                 if "time_bnds" in nc.variables:
                     tbv = nc.variables["time_bnds"]
-                    tb = to_epoch_seconds(tbv[:], getattr(tbv, "units", rec["time_units"]))
+                    tb = to_epoch_seconds(tbv[:], getattr(tbv, "units", "") or units)
                     # expected: [t - 1h, t]
                     ok = np.all(tb[:, 1] == secs) and np.all(tb[:, 0] == secs - 3600)
                     rec["tb_ok"] = "yes" if ok else "NO"
@@ -228,9 +232,10 @@ def inventory_year(root: str, year: int, out: str, max_files: int | None) -> Non
         offhour = int(np.sum(s % 3600 != 0))
         u, cnt = np.unique(s, return_counts=True)
         dups = u[cnt > 1]
-        # expected hours: whole year, clipped to the span actually covered
-        y_start = int((dt.datetime(year, 1, 1) - EPOCH).total_seconds()) + 3600
-        y_end = int((dt.datetime(year + 1, 1, 1) - EPOCH).total_seconds())
+        # expected hours: the files of this year hold the hours ending
+        # Jan 1 00:00 .. Dec 31 23:00; clipped to the span actually covered
+        y_start = int((dt.datetime(year, 1, 1) - EPOCH).total_seconds())
+        y_end = int((dt.datetime(year + 1, 1, 1) - EPOCH).total_seconds()) - 3600
         lo, hi = max(y_start, int(u[0])), min(y_end, int(u[-1]))
         expected = np.arange(lo - lo % 3600, hi + 1, 3600)
         missing = np.setdiff1d(expected, u)
