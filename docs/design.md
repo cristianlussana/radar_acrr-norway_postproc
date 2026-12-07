@@ -149,13 +149,21 @@ tools/           standalone checks
 1. Archive sanity check. (done)
 2. Reader (strict product, per-file format detection, harmonisation, window selection
    across files) and monthly per-pixel scan (`python -m acrr_norway scan`). (done)
-3. From the scans (`python -m acrr_norway static`): coverage epochs (months whose
-   coverage mask differs by > 2000 px from the epoch start), monthly summary over the
-   common region (wet frequency at several thresholds, wet intensity, saturation),
-   per-epoch maps: wet frequency, ratio to 21 km neighbourhood median (clutter > 2.5,
-   blockage < 0.4), saturation rate (hot pixels), and radar footprints
-   (wet frequency while the radar is absent / present < 0.25).
-   Thresholds are module constants in `static.py`; continuous fields are written too.
+3. From the scans (`python -m acrr_norway static`). (first version 0003; revised 0004)
+   * 0003 lesson: monthly coverage fluctuates with outages (0.3-1.25 M px), so
+     "coverage epochs" from monthly masks gave 152 epochs. Missing radars give
+     *either* no-data *or* 0 mm, depending on the case.
+   * Network epochs: pixels that start/stop *stable* coverage (seen >= 25 % of hours in
+     >= 3 of 4 consecutive months); a boundary where >= 5000 px change, plus 2017-08
+     (format change).
+   * Radar sites (radars.py, 12 radars incl. norsg) -> nearest radar, range, azimuth.
+     ratio_az = wet frequency / median over +-22 deg azimuth and +-2 km range of the
+     nearest radar: spokes (> 1.5), blocked sectors (< 0.6), noisy sectors
+     (std of log ratio_az > 0.4); ratio_local (21 km) for compact clutter (> 2.5);
+     saturation rate for hot pixels. Bit flags in `qc_static`; continuous fields kept
+     as quality predictors.
+   * Footprints with `node_absent_valid` (new scan variable): 1 = area becomes
+     no-data, 2 = area becomes 0 mm (false dry) when the radar is absent.
 4. Daily window statistics + netCDF writer, with frame, outage and temporal QC.
 5. Quantile normalisation.
 6. Aggregation to target grids/stations; zarr export.

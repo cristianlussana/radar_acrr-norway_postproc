@@ -10,6 +10,8 @@ accumulates, per pixel:
   n_top             hours at the saturation level (47.62 mm/h)
   node_absent_wet   per radar: hours with value >= 0.1 while that radar is NOT in
                     the file's node list (footprint / outage analysis);
+  node_absent_valid per radar: hours with coverage while that radar is absent
+                    (separates "area becomes no-data" from "area becomes 0 mm");
                     node_absent_hours gives the number of such hours
 
 and writes one row per hour to a CSV (domain wet fractions, mean, max, saturated
@@ -86,6 +88,7 @@ def scan_month(year: int, month: int, root: str, out: str, overwrite: bool = Fal
                     "max_1h": np.full(shape, np.nan, np.float32),
                     "n_top": np.zeros(shape, np.uint16),
                     "node_absent_wet": np.zeros((len(nodes),) + shape, np.uint16),
+                    "node_absent_valid": np.zeros((len(nodes),) + shape, np.uint16),
                 }
             acc["n_valid"] += cov
             with np.errstate(invalid="ignore"):
@@ -104,6 +107,7 @@ def scan_month(year: int, month: int, root: str, out: str, overwrite: bool = Fal
                     j = nodes.index(n)
                     node_hours[j] += 1
                     acc["node_absent_wet"][j] += wet
+                    acc["node_absent_valid"][j] += cov
                 unknown = set(h.info.nodes) - set(nodes)
                 if unknown:
                     log(f"WARNING unknown radar node(s) {sorted(unknown)} in {h.info.path}")
@@ -200,6 +204,8 @@ def write_scan_nc(path, acc, node_hours, nodes, grid_from, year, month, expected
             long_name=f"hours at the saturation level ({io.LEVEL_MAX:.2f} mm/h)")
         var("node_absent_wet", "u2", ("node", "Yc", "Xc"), acc["node_absent_wet"],
             long_name="hours with value >= 0.1 mm/h while the radar is not in the node list")
+        var("node_absent_valid", "u2", ("node", "Yc", "Xc"), acc["node_absent_valid"],
+            long_name="hours with coverage while the radar is not in the node list")
 
         nc.setncatts({
             "title": "Monthly per-pixel scan of the radar ACRR-1h composite",
