@@ -37,3 +37,24 @@ def test_isolated_saturation_and_speckle():
     w0 = np.zeros_like(wet)
     sp = qc.speckle(w0, wet, w0)
     assert sp[35, 35] and sp[5, 5] and not sp[23, 23]
+
+
+def test_clutter_indices_separate_rain_and_clutter():
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[0:200, 0:200]
+
+    def rain(shift):
+        r2 = (xx - 60 - shift) ** 2 + (yy - 100) ** 2
+        return np.where(r2 < 50 ** 2, 2.0 * np.exp(-r2 / 2000) + 0.3 * rng.random((200, 200)), 0)
+
+    clut = np.where(rng.random((200, 200)) < 0.35, rng.gamma(0.8, 3, (200, 200)), 0)
+    c = np.zeros((200, 200)); c[:, 130:] = clut[:, 130:]
+    a_prev = io.to_levels((rain(0) + c).astype(np.float32))
+    a = io.to_levels((rain(20) + c).astype(np.float32))
+    T, S = qc.clutter_indices(a, a_prev)
+    ana = qc.anaprop_like(T, S)
+    assert np.nanmedian(T[90:110, 70:90]) < 0.15 and np.nanmedian(S[90:110, 70:90]) < 0.3
+    assert np.nanmedian(T[90:110, 160:180]) > 0.4 and np.nanmedian(S[90:110, 160:180]) > 0.8
+    assert ana[90:110, 160:180].mean() > 0.9 and ana[90:110, 70:90].mean() < 0.05
+    T0, S0 = qc.clutter_indices(a, None)
+    assert np.isnan(S0).all() and np.isfinite(T0[90:110, 160:180]).all()

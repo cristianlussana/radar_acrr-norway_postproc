@@ -102,3 +102,64 @@ def speckle(wet_prev, wet, wet_next) -> np.ndarray:
     box = SPECKLE_BOX * SPECKLE_BOX
     n = ndimage.uniform_filter(s, SPECKLE_BOX, mode="constant") * box - wet
     return wet & (n < SPECKLE_MIN_NEIGHBOURS - 0.5)
+
+
+# ---------------------------------------------------------------------------------
+# anomalous propagation / sea and ground clutter indices (diagnostic)
+# ---------------------------------------------------------------------------------
+# Rain is smooth at 1 km and its fine structure moves within an hour; clutter
+# (anaprop over sea or land) is speckled/streaky and stands still.
+#   texture       T: local std (5x5 km) of log10(max(value, 0.05)), averaged over the wet
+#                    pixels of a 15x15 km box
+#   stationarity  S: correlation, in a 15x15 km box, of the small-scale anomaly
+#                    (log value minus its 5x5 km mean) of this hour with the previous hour
+# A pixel-hour is counted as "anaprop-like" when S >= ANAPROP_S and T >= ANAPROP_T.
+CLUTTER_LOG_FLOOR = 0.05
+CLUTTER_INNER = 5
+CLUTTER_OUTER = 15
+CLUTTER_MIN_WETFRAC = 0.05
+ANAPROP_S = 0.5
+ANAPROP_T = 0.25
+
+
+def _log_field(a):
+    x = np.where(np.isnan(a), CLUTTER_LOG_FLOOR, np.maximum(a, CLUTTER_LOG_FLOOR))
+    return np.log10(x).astype(np.float32)
+
+
+def clutter_indices(a: np.ndarray, a_prev: np.ndarray | None):
+    """Texture T and stationarity S (float32, NaN where not computable)."""
+    from scipy import ndimage
+    uf = ndimage.uniform_filter
+    cov = ~np.isnan(a)
+    L = _log_field(a)
+    m5 = uf(L, CLUTTER_INNER, mode="nearest")
+    v5 = np.maximum(uf(L * L, CLUTTER_INNER, mode="nearest") - m5 * m5, 0)
+    tex = np.sqrt(v5)
+    with np.errstate(invalid="ignore"):
+        wet = (a >= WET).astype(np.float32)
+    fw = uf(wet, CLUTTER_OUTER, mode="constant")
+    with np.errstate(invalid="ignore", divide="ignore"):
+        T = uf(tex * wet, CLUTTER_OUTER, mode="constant") / fw
+    ok = cov & (fw >= CLUTTER_MIN_WETFRAC)
+    T = np.where(ok, T, np.nan).astype(np.float32)
+    if a_prev is None:
+        return T, np.full(a.shape, np.nan, np.float32)
+    Lp = _log_field(a_prev)
+    H = L - m5
+    Hp = Lp - uf(Lp, CLUTTER_INNER, mode="nearest")
+    mh, mp = uf(H, CLUTTER_OUTER), uf(Hp, CLUTTER_OUTER)
+    cov_hp = uf(H * Hp, CLUTTER_OUTER) - mh * mp
+    var_h = np.maximum(uf(H * H, CLUTTER_OUTER) - mh * mh, 1e-6)
+    var_p = np.maximum(uf(Hp * Hp, CLUTTER_OUTER) - mp * mp, 1e-6)
+    S = cov_hp / np.sqrt(var_h * var_p)
+    with np.errstate(invalid="ignore"):
+        wet_p = (a_prev >= WET).astype(np.float32)
+    okp = ok & (uf(wet_p, CLUTTER_OUTER, mode="constant") >= CLUTTER_MIN_WETFRAC) & ~np.isnan(a_prev)
+    S = np.where(okp, S, np.nan).astype(np.float32)
+    return T, S
+
+
+def anaprop_like(T, S):
+    with np.errstate(invalid="ignore"):
+        return (S >= ANAPROP_S) & (T >= ANAPROP_T)

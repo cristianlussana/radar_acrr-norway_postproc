@@ -34,4 +34,14 @@ qsub -t 203 jobs/daily_month.sh       # all 06-06 UTC windows ending in 2026-11
 qsub jobs/daily_month.sh              # 2010-01 .. 2026-12 -> $OUT/daily/YYYY/MM/
 ```
 
+Check the clutter diagnostic by eye (animated GIF of hourly fields + indices):
+
+```bash
+python3 tools/animate_hours.py --start 2018-06-30T06 --end 2018-07-01T06 \
+    --lat 59.5 --lon 4.0 --size 250 --out ~/anaprop_20180701.gif
+```
+
+The daily files are CF-1.8 with 2-D latitude/longitude and can be read by the
+anemoi-datasets `netcdf` source.
+
 Tests (synthetic files): `PYTHONPATH=src:tests python3 -m pytest -q tests`

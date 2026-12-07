@@ -190,5 +190,16 @@ tools/           standalone checks
      looks like a stop); known events are forced boundaries instead: 2017-08 (format)
      and 2026-07 (Stad sector 218-271 deg blanked since 2026-06-27, construction).
      Footprints need >= 168 h absent AND present.
+   * 0007: persistent-echo removals checked on 2014-07-24, 2018-07-01, 2017-02-15,
+     2018-10-18: all clutter (anaprop sea/ground echoes under inversions), but large
+     anaprop areas remain. Diagnostic indices per hour (qc.clutter_indices): texture
+     (local std of log values, rain smooth / clutter speckled) and stationarity
+     (correlation of the small-scale structure with the previous hour, rain moves /
+     clutter stands still); window layers texture_mean, stationarity_mean,
+     anaprop_hours (NOT masked yet; thresholds to be checked with
+     tools/animate_hours.py GIFs). Files CF-1.8 with 2-D latitude/longitude
+     (anemoi-datasets netcdf source), values rounded (DIGITS) before compression.
+   * Target grid = this 1 km UTM33 grid; zarr conversion and lat/lon handling in
+     anemoi-datasets, so no regridding/aggregation step in this repo.
 5. Quantile normalisation.
-6. Aggregation to target grids/stations; zarr export.
+6. (dropped: aggregation and zarr are done in anemoi-datasets.)

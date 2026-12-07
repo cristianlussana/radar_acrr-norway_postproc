@@ -16,7 +16,13 @@ For a window [start, end] (hours whose accumulation interval lies inside it):
    clusters (<= PERSIST_MAX_SIZE px) that stand out against the pixels directly around
    them (cluster max >= PERSIST_BORDER_FACTOR x their max) are removed, so edges and
    corners of real rain areas stay;
-7. statistics over the window hours (NaN = missing).
+7. statistics over the window hours (NaN = missing);
+8. diagnostic (not used for masking yet): anomalous-propagation indices per hour
+   (qc.clutter_indices: texture and stationarity), summarised per window as
+   anaprop_hours, texture_mean and stationarity_mean (over wet hours).
+
+The files are CF-1.8 with 2-D latitude/longitude auxiliary coordinates, so that they
+can be read by the anemoi-datasets netcdf/xarray source.
 
 Amount and count statistics are set to missing where fewer than
 MIN_VALID_FRAC of the window hours are valid; n_valid is always written.
@@ -165,10 +171,27 @@ def process_window(start: dt.datetime, end: dt.datetime, hours: "OrderedDict[int
             wet_cache[e] = qc.wet_mask(clean(e))
         return wet_cache[e]
 
+    n_anaprop = np.zeros(shape, np.uint8)
+    tex_sum = np.zeros(shape, np.float32)
+    stat_sum = np.zeros(shape, np.float32)
+    n_tex = np.zeros(shape, np.uint8)
+    n_stat = np.zeros(shape, np.uint8)
+
     for i, e in enumerate(wanted):
         a0 = clean(e)
         if a0 is None:
             continue
+        T, S = qc.clutter_indices(a0, clean(e - io.HOUR))
+        with np.errstate(invalid="ignore"):
+            wet0 = a0 >= qc.WET
+        okT = wet0 & ~np.isnan(T)
+        okS = wet0 & ~np.isnan(S)
+        tex_sum[okT] += T[okT]
+        n_tex += okT
+        stat_sum[okS] += S[okS]
+        n_stat += okS
+        n_anaprop += wet0 & qc.anaprop_like(T, S)
+        del T, S
         a = a0.copy()
         h = hours[e]
         if static_mask is not None:
@@ -277,6 +300,10 @@ def process_window(start: dt.datetime, end: dt.datetime, hours: "OrderedDict[int
         out[f"total_nbh{r}"] = box_mean(out["total"], r)
     wetf = np.where(np.isfinite(out["total"]), (out["total"] >= NBH_WET_TOTAL).astype(np.float32), np.nan)
     out[f"wetfrac_nbh{NBH_RADII_KM[-1]}"] = box_mean(wetf, NBH_RADII_KM[-1])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        out["texture_mean"] = np.where(n_tex > 0, tex_sum / n_tex, np.nan).astype(np.float32)
+        out["stationarity_mean"] = np.where(n_stat > 0, stat_sum / n_stat, np.nan).astype(np.float32)
+    out["anaprop_hours"] = n_anaprop
     out["persistent_echo"] = persistent.astype(np.uint8)
     out["n_outage"] = n_outage
     out["n_sat_removed"] = n_sat
@@ -314,6 +341,13 @@ ATTRS = {
     "longest_spell": dict(units="h", long_name=f"longest wet spell (>= {SPELL_THRESHOLD} mm/h)"),
     "n_outage": dict(long_name="hours set missing because a radar was absent (false-zero footprint)"),
     "persistent_echo": dict(long_name="1: pixel set missing for the window (persistent echo)"),
+    "texture_mean": dict(long_name="mean over wet hours of the clutter texture index (qc.clutter_indices)",
+                         comment="rain ~0-0.15, speckled/streaky clutter > 0.25"),
+    "stationarity_mean": dict(long_name="mean over wet hours of the clutter stationarity index",
+                              comment="correlation of the small-scale structure with the previous hour; "
+                                      "moving rain ~0-0.3, standing clutter > 0.5"),
+    "anaprop_hours": dict(long_name="wet hours classified as anaprop-like (diagnostic, NOT masked)",
+                          comment=f"stationarity >= {qc.ANAPROP_S} and texture >= {qc.ANAPROP_T}"),
     "n_sat_removed": dict(long_name="hours with an isolated saturated value set missing"),
     "n_speckle_removed": dict(long_name="hours with an isolated echo set to 0"),
     "qc_static": dict(long_name="static quality flags of the network epoch",
@@ -324,9 +358,31 @@ ATTRS = {
 }
 
 
+# decimal digits kept for each float variable (values are rounded before compression)
+DIGITS = {"total": 2, "max_1h": 2, "total_nbh5": 2, "total_nbh25": 2, "time_centroid": 2,
+          "conc_max": 3, "conc_top3": 3, "wetfrac_nbh25": 3, "ratio_az": 2,
+          "texture_mean": 2, "stationarity_mean": 2}
+_LATLON = {}
+
+
+def latlon(xc, yc, proj4: str):
+    key = (len(xc), len(yc), float(xc[0]), float(yc[0]))
+    if key not in _LATLON:
+        from pyproj import Transformer
+        tr = Transformer.from_crs(proj4, "EPSG:4326", always_xy=True)
+        X, Y = np.meshgrid(np.asarray(xc, np.float64), np.asarray(yc, np.float64))
+        lon, lat = tr.transform(X, Y)
+        _LATLON.clear()
+        _LATLON[key] = (lat.astype(np.float32), lon.astype(np.float32))
+    return _LATLON[key]
+
+
 def write_window(path: str, res: dict, harmonize: bool = True):
     import netCDF4
+    from . import radars
     g = io.read_grid(res["grid_from"])
+    proj4 = g["projection"].get("proj4", radars.UTM33) if g["projection"] else radars.UTM33
+    lat, lon = latlon(g["Xc"], g["Yc"], proj4)
     f = res["fields"]
     ny, nx = f["n_valid"].shape
     tmp = path + ".tmp"
@@ -341,6 +397,7 @@ def write_window(path: str, res: dict, harmonize: bool = True):
         v = nc.createVariable("time", "i8", ("time",))
         v[:] = [t1]
         v.setncatts({"units": "seconds since 1970-01-01 00:00:00", "standard_name": "time",
+                     "calendar": "standard", "axis": "T",
                      "bounds": "time_bnds", "long_name": "end of the window"})
         v = nc.createVariable("time_bnds", "i8", ("time", "nv"))
         v[:] = [[t0, t1]]
@@ -351,15 +408,22 @@ def write_window(path: str, res: dict, harmonize: bool = True):
         p = nc.createVariable("projection_utm", "i4")
         if g["projection"]:
             p.setncatts(g["projection"])
+        for name, data, sn, un in (("latitude", lat, "latitude", "degrees_north"),
+                                   ("longitude", lon, "longitude", "degrees_east")):
+            v = nc.createVariable(name, "f4", ("Yc", "Xc"), least_significant_digit=4, **kw)
+            v[:] = data
+            v.setncatts({"standard_name": sn, "units": un, "long_name": sn})
         for name, data in f.items():
             if data.dtype == np.uint8:
                 fill = np.uint8(255) if name.startswith(("n_wet", "n_spells", "longest")) else None
                 x = nc.createVariable(name, "u1", ("time", "Yc", "Xc"), fill_value=fill, **kw)
             else:
                 x = nc.createVariable(name, "f4", ("time", "Yc", "Xc"),
-                                      fill_value=np.float32(np.nan), **kw)
+                                      fill_value=np.float32(np.nan),
+                                      least_significant_digit=DIGITS.get(name), **kw)
             x[0] = data
             x.grid_mapping = "projection_utm"
+            x.coordinates = "latitude longitude"
             attrs = dict(ATTRS.get(name, {}))
             if name.startswith("n_wet_"):
                 attrs = dict(long_name=f"hours >= {name[6:]} mm/h")

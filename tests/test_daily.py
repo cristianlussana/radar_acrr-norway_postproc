@@ -83,3 +83,17 @@ def test_daily_end_to_end(tmp_path, monkeypatch):
         # blob wet every hour; the rejected hour 12 splits it: 07..11 (5 h) and 13..06 (18 h)
         assert nc["longest_spell"][0][INNER].min() == 18
         assert nc["n_spells"][0][INNER].max() == 2
+
+
+def test_daily_file_is_cf_for_anemoi(tmp_path, monkeypatch):
+    xr = __import__("pytest").importorskip("xarray")
+    root, out = str(tmp_path / "root"), str(tmp_path / "out")
+    for d in (3, 4):
+        make_day(root, dt.date(2026, 12, d), ny=NY, nx=NX)
+    daily.run_windows([(dt.datetime(2026, 12, 3, 6), dt.datetime(2026, 12, 4, 6))], root, out, None)
+    ds = xr.open_dataset(daily.out_path(out, dt.datetime(2026, 12, 4, 6), 24))
+    assert {"latitude", "longitude"} <= set(ds["total"].coords)
+    assert str(ds.time.values[0])[:13] == "2026-12-04T06"
+    assert ds["latitude"].attrs["standard_name"] == "latitude"
+    for v in ("texture_mean", "stationarity_mean", "anaprop_hours"):
+        assert v in ds
