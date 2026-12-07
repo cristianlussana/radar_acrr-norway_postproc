@@ -47,6 +47,9 @@ def build(root):
 def test_daily_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(static, "FORCED_BOUNDARIES", ())
     monkeypatch.setattr(static, "HOT_TOP_RATE", 0.01)   # one-month synthetic epoch
+    # the synthetic blob is sharp-edged and never moves: by construction anaprop-like;
+    # this test checks the other QC steps (anaprop has its own test below)
+    monkeypatch.setattr(daily, "ANAPROP_ACTION", "none")
     root, out = str(tmp_path / "root"), str(tmp_path / "out")
     build(root)
     scan.scan_month(2022, 1, root, out)
@@ -97,3 +100,32 @@ def test_daily_file_is_cf_for_anemoi(tmp_path, monkeypatch):
     assert ds["latitude"].attrs["standard_name"] == "latitude"
     for v in ("texture_mean", "stationarity_mean", "anaprop_hours"):
         assert v in ds
+
+
+def test_anaprop_masked_rain_kept(tmp_path):
+    """East: speckled clutter standing still all day; west: smooth rain moving east."""
+    root, out = str(tmp_path / "root"), str(tmp_path / "out")
+    ny, nx = 120, 100
+    clut = np.random.default_rng(42)
+    pattern = np.where(clut.random((ny, nx)) < 0.35, clut.gamma(0.8, 3, (ny, nx)), 0)
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    for d in (3, 4):
+        def modify(a, d=d):
+            for k in range(a.shape[0]):
+                t = (d - 3) * 24 + k
+                cx = 10 + (t * 1.5) % 40
+                r2 = (xx - cx) ** 2 + (yy - 60) ** 2
+                a[k] = np.where(r2 < 20 ** 2, 1.5 * np.exp(-r2 / 300) + 0.2, 0)
+                a[k][:, 60:] = pattern[:, 60:]
+            return a
+        make_day(root, dt.date(2026, 12, d), ny=ny, nx=nx, modify=modify)
+    daily.run_windows([(dt.datetime(2026, 12, 3, 6), dt.datetime(2026, 12, 4, 6))], root, out, None)
+    with netCDF4.Dataset(daily.out_path(out, dt.datetime(2026, 12, 4, 6), 24)) as nc:
+        nc.set_auto_mask(False)
+        ana = nc["anaprop_hours"][0]
+        nv = nc["n_valid"][0]
+        wet_clutter = pattern[:, 70:90] > 0.1
+        assert np.median(ana[:, 70:90][wet_clutter]) >= 20       # clutter removed most hours
+        assert np.isnan(nc["total"][0][:, 70:90][wet_clutter]).mean() > 0.9
+        assert ana[40:80, 5:45].max() <= 1                       # moving rain kept
+        assert nv[40:80, 5:45].min() >= 23

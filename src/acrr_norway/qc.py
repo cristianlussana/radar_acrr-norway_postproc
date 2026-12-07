@@ -113,13 +113,18 @@ def speckle(wet_prev, wet, wet_next) -> np.ndarray:
 #                    pixels of a 15x15 km box
 #   stationarity  S: correlation, in a 15x15 km box, of the small-scale anomaly
 #                    (log value minus its 5x5 km mean) of this hour with the previous hour
-# A pixel-hour is counted as "anaprop-like" when S >= ANAPROP_S and T >= ANAPROP_T.
+# A pixel-hour is "anaprop-like" when S >= ANAPROP_S and T >= ANAPROP_T, or, when S is
+# not available (no previous hour), when T >= ANAPROP_T_ALONE.
+# Thresholds checked by eye with tools/animate_hours.py (Dec 2026) on 2014-07-23,
+# 2017-02-14, 2018-06-30, 2018-10-17 (clutter) and 2023-08-07 (widespread rain: S alone
+# exceeds 0.5 in patches, T stays ~0 -> both conditions are needed).
 CLUTTER_LOG_FLOOR = 0.05
 CLUTTER_INNER = 5
 CLUTTER_OUTER = 15
 CLUTTER_MIN_WETFRAC = 0.05
 ANAPROP_S = 0.5
 ANAPROP_T = 0.25
+ANAPROP_T_ALONE = 0.45
 
 
 def _log_field(a):
@@ -162,4 +167,4 @@ def clutter_indices(a: np.ndarray, a_prev: np.ndarray | None):
 
 def anaprop_like(T, S):
     with np.errstate(invalid="ignore"):
-        return (S >= ANAPROP_S) & (T >= ANAPROP_T)
+        return ((S >= ANAPROP_S) & (T >= ANAPROP_T)) | (np.isnan(S) & (T >= ANAPROP_T_ALONE))

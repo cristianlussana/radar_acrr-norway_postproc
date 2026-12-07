@@ -201,5 +201,10 @@ tools/           standalone checks
      (anemoi-datasets netcdf source), values rounded (DIGITS) before compression.
    * Target grid = this 1 km UTM33 grid; zarr conversion and lat/lon handling in
      anemoi-datasets, so no regridding/aggregation step in this repo.
+   * 0008: thresholds confirmed by eye (GIFs of 2014-07-23, 2017-02-14, 2018-06-30,
+     2018-10-17: red outlines match clutter; 2023-08-07 widespread rain: S alone > 0.5 in
+     patches but T ~0 -> nothing flagged). Anaprop masking switched on: wet pixel-hours
+     with S >= 0.5 and T >= 0.25 (or T >= 0.45 without previous hour) -> missing
+     (ANAPROP_ACTION; "zero" or "none" possible). anaprop_hours = hours removed.
 5. Quantile normalisation.
 6. (dropped: aggregation and zarr are done in anemoi-datasets.)

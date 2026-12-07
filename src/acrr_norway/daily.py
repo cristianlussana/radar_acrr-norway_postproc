@@ -17,9 +17,10 @@ For a window [start, end] (hours whose accumulation interval lies inside it):
    them (cluster max >= PERSIST_BORDER_FACTOR x their max) are removed, so edges and
    corners of real rain areas stay;
 7. statistics over the window hours (NaN = missing);
-8. diagnostic (not used for masking yet): anomalous-propagation indices per hour
-   (qc.clutter_indices: texture and stationarity), summarised per window as
-   anaprop_hours, texture_mean and stationarity_mean (over wet hours).
+   Before steps 3-6, anomalous-propagation clutter is removed hour by hour: wet
+   pixels classified as anaprop-like (qc.clutter_indices / qc.anaprop_like: speckled
+   AND standing still) are set missing (ANAPROP_ACTION = "missing") or 0 ("zero").
+   Per window: anaprop_hours (hours removed), texture_mean, stationarity_mean.
 
 The files are CF-1.8 with 2-D latitude/longitude auxiliary coordinates, so that they
 can be read by the anemoi-datasets netcdf/xarray source.
@@ -45,6 +46,7 @@ from . import io, qc
 from .static import QC_CLUTTER, QC_HOT, QC_NOISY, QC_SPOKE, QC_BLOCK, QC_STRONG, neighbourhood_median
 
 BUFFER_HOURS = 3
+ANAPROP_ACTION = "missing"            # "missing" | "zero" | "none" (diagnostic only)
 STATIC_MASK_BITS = QC_CLUTTER | QC_HOT | QC_NOISY | QC_STRONG
 PERSIST_MIN_HOURS = 8
 PERSIST_FACTOR = 3.0
@@ -190,9 +192,14 @@ def process_window(start: dt.datetime, end: dt.datetime, hours: "OrderedDict[int
         n_tex += okT
         stat_sum[okS] += S[okS]
         n_stat += okS
-        n_anaprop += wet0 & qc.anaprop_like(T, S)
+        hit = wet0 & qc.anaprop_like(T, S)
         del T, S
         a = a0.copy()
+        if ANAPROP_ACTION != "none":
+            n_anaprop += hit
+            a[hit] = np.nan if ANAPROP_ACTION == "missing" else 0.0
+        else:
+            n_anaprop += hit
         h = hours[e]
         if static_mask is not None:
             a[static_mask] = np.nan
@@ -323,6 +330,7 @@ def process_window(start: dt.datetime, end: dt.datetime, hours: "OrderedDict[int
         "formats": " ".join(sorted({hours[e].info.fmt for e in wanted if e in hours})),
         "static_epoch_file": st["file"] if st else "none",
         "static_mask_bits": STATIC_MASK_BITS if st else 0,
+        "anaprop_action": ANAPROP_ACTION,
         "absent_radars": "; ".join(f"{d}:{','.join(v)}" for d, v in sorted(absent_by_day.items())),
         "min_valid_hours": int(np.ceil(MIN_VALID_FRAC * nwin)),
     }
@@ -346,8 +354,9 @@ ATTRS = {
     "stationarity_mean": dict(long_name="mean over wet hours of the clutter stationarity index",
                               comment="correlation of the small-scale structure with the previous hour; "
                                       "moving rain ~0-0.3, standing clutter > 0.5"),
-    "anaprop_hours": dict(long_name="wet hours classified as anaprop-like (diagnostic, NOT masked)",
-                          comment=f"stationarity >= {qc.ANAPROP_S} and texture >= {qc.ANAPROP_T}"),
+    "anaprop_hours": dict(long_name="hours with an anaprop-like echo removed (see anaprop_action)",
+                          comment=f"stationarity >= {qc.ANAPROP_S} and texture >= {qc.ANAPROP_T}, "
+                                  f"or texture >= {qc.ANAPROP_T_ALONE} without previous hour"),
     "n_sat_removed": dict(long_name="hours with an isolated saturated value set missing"),
     "n_speckle_removed": dict(long_name="hours with an isolated echo set to 0"),
     "qc_static": dict(long_name="static quality flags of the network epoch",
