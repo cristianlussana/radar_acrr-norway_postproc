@@ -5,6 +5,8 @@
          radar list; reports missing hours (quick check of the reader)
   scan   --month 2022-01
          monthly per-pixel scan (see acrr_norway.scan)
+  static analysis of all monthly scans: coverage epochs, radar footprints,
+         clutter/blockage/hot-pixel maps (see acrr_norway.static)
 """
 from __future__ import annotations
 
@@ -45,6 +47,11 @@ def cmd_scan(args) -> int:
                       overwrite=args.overwrite, harmonize=not args.raw)
 
 
+def cmd_static(args) -> int:
+    from .static import analyze
+    return analyze(args.out)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="acrr_norway", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -63,6 +70,10 @@ def main(argv=None) -> int:
     ps.add_argument("--overwrite", action="store_true")
     ps.add_argument("--raw", action="store_true", help="do not harmonize old format")
     ps.set_defaults(func=cmd_scan)
+
+    pa = sub.add_parser("static", help="epochs, footprints and static maps from the scans")
+    pa.add_argument("--out", default=DEFAULT_OUT)
+    pa.set_defaults(func=cmd_static)
 
     args = p.parse_args(argv)
     return args.func(args)

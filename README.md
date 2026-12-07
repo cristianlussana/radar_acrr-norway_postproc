@@ -7,7 +7,7 @@ for ML models of near-surface fields on 1 km, 2.5 km grids and station points.
 
 Radar-only: no gauges, NWP or satellite data are used in the pipeline.
 
-Status: archive sanity checks, reader, monthly scan. See [docs/design.md](docs/design.md).
+Status: archive sanity checks, reader, monthly scan, static maps. See [docs/design.md](docs/design.md).
 
 ## Quick start on PPI
 
@@ -28,6 +28,7 @@ export PYTHONPATH=~/projects/radar_acrr-norway_postproc/src
 python3 -m acrr_norway hours --start 2026-12-03T06 --end 2026-12-04T06   # check a window
 qsub -t 145 jobs/scan_month.sh        # one month (task = (YYYY-2010)*12 + MM, 145 = 2022-01)
 qsub jobs/scan_month.sh               # 2010-01 .. 2026-12
+qsub jobs/static.sh                   # epochs, footprints, static maps -> $OUT/static/
 ```
 
 Tests (synthetic files): `PYTHONPATH=src:tests python3 -m pytest -q tests`

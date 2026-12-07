@@ -148,9 +148,14 @@ tools/           standalone checks
 
 1. Archive sanity check. (done)
 2. Reader (strict product, per-file format detection, harmonisation, window selection
-   across files) and monthly per-pixel scan (`python -m acrr_norway scan`).
-3. From the scans: coverage per epoch, radar footprints from `node_absent_wet`,
-   static clutter/blockage masks, epoch detection.
+   across files) and monthly per-pixel scan (`python -m acrr_norway scan`). (done)
+3. From the scans (`python -m acrr_norway static`): coverage epochs (months whose
+   coverage mask differs by > 2000 px from the epoch start), monthly summary over the
+   common region (wet frequency at several thresholds, wet intensity, saturation),
+   per-epoch maps: wet frequency, ratio to 21 km neighbourhood median (clutter > 2.5,
+   blockage < 0.4), saturation rate (hot pixels), and radar footprints
+   (wet frequency while the radar is absent / present < 0.25).
+   Thresholds are module constants in `static.py`; continuous fields are written too.
 4. Daily window statistics + netCDF writer, with frame, outage and temporal QC.
 5. Quantile normalisation.
 6. Aggregation to target grids/stations; zarr export.
