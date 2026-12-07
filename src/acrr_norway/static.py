@@ -49,7 +49,12 @@ SEEN_FRAC = 0.25          # pixel "seen" in a month if valid in >= 25% of hours 
 COV_FRAC = 0.9            # pixel "covered" (for counts) if valid in >= 90% of hours
 EPOCH_MIN_PX = 5000       # pixels starting/stopping coverage for good -> new epoch
 MIN_EPOCH_MONTHS = 3
-FORCED_BOUNDARIES = ("201708",)   # first month of the new value format
+# known events (first month of the new epoch):
+#   201708  new value format (8-bit log levels, radar lists) from 2017-07-25
+#   202607  Stad (nosta) sector 218-271 deg blanked from 2026-06-27 (construction),
+#           "until further notice" (MET Norway radar status feed)
+FORCED_BOUNDARIES = ("201708", "202607")
+END_GUARD_MONTHS = 6      # no "stop coverage" boundaries in the last months of the archive
 LOCAL_WINDOW = 21         # km, neighbourhood for ratio_local (sampled every 2 km)
 CLUTTER_RATIO = 2.5
 CLUTTER_MIN_EXCESS = 0.02
@@ -177,7 +182,7 @@ def epoch_boundaries(months: list[str], onset, end) -> list[int]:
     for t in range(4, T):                 # ignore start-up of the archive
         if onset[t] >= EPOCH_MIN_PX:
             cand.add(t)
-    for t in range(1, T - 4):             # ignore the last months (not yet stable)
+    for t in range(1, T - END_GUARD_MONTHS):  # last months: a long outage looks like a stop
         if end[t] >= EPOCH_MIN_PX:
             cand.add(t)
     forced = {months.index(m) for m in FORCED_BOUNDARIES if m in months}
@@ -276,9 +281,11 @@ class EpochAccumulator:
         absent_ratio = np.full((nn,) + self.shape, np.nan, np.float32)
         absent_vfrac = np.full((nn,) + self.shape, np.nan, np.float32)
         footprint = np.zeros((nn,) + self.shape, np.uint8)
+        hours_with_lists = self.formats.get("new", 0)
         for j in range(nn):
             H = self.H[j]
-            if H < FOOT_MIN_HOURS or H >= self.hours:
+            present = hours_with_lists - H
+            if H < FOOT_MIN_HOURS or present < FOOT_MIN_HOURS:
                 continue
             V = self.V[j].astype(np.float64)
             with np.errstate(invalid="ignore", divide="ignore"):

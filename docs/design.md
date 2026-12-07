@@ -164,6 +164,24 @@ tools/           standalone checks
      as quality predictors.
    * Footprints with `node_absent_valid` (new scan variable): 1 = area becomes
      no-data, 2 = area becomes 0 mm (false dry) when the radar is absent.
-4. Daily window statistics + netCDF writer, with frame, outage and temporal QC.
+4. Daily window statistics with QC (`python -m acrr_norway daily`, 0005):
+   * frame QC (qc.py): saturation test (>= 200 px at 47.62 AND >= 2 % of wet px;
+     catches the ~61 corrupted hours of Feb-Jun 2013 and a few later ones) also applied
+     in the scan (rejected frames are not accumulated); jump test (domain mean or wet
+     fraction > 4x the median of +-3 h);
+   * static QC: qc_static bits clutter|hot|noisy -> missing (spoke/blockage kept as
+     quality layers, ratio_az written);
+   * outage QC: radar absent from the day's list -> its false-zero footprint missing
+     (new format only; no radar lists before 2017-07);
+   * pixel QC: isolated saturated pixel -> missing; speckle (< 3 wet px in a 5x5 km box
+     over t-1, t, t+1) -> 0;
+   * statistics: n_valid, total, max_1h, n_wet_{0.2,0.5,1,2,5}, hour_of_max,
+     time_centroid, conc_max, conc_top3, n_spells, longest_spell, total_nbh5/25,
+     wetfrac_nbh25, QC counters; amounts missing below 20/24 valid hours;
+   * output daily/YYYY/MM/acrr_24h_YYYYMMDDHH.nc (window end), ~4 s and ~1.1 GB per window.
+   * Static: no epoch boundaries from coverage stops in the last 6 months (a long outage
+     looks like a stop); known events are forced boundaries instead: 2017-08 (format)
+     and 2026-07 (Stad sector 218-271 deg blanked since 2026-06-27, construction).
+     Footprints need >= 168 h absent AND present.
 5. Quantile normalisation.
 6. Aggregation to target grids/stations; zarr export.

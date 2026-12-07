@@ -15,7 +15,9 @@ accumulates, per pixel:
                     node_absent_hours gives the number of such hours
 
 and writes one row per hour to a CSV (domain wet fractions, mean, max, saturated
-pixels, radar lists, format, off-grid fraction).
+pixels, radar lists, format, off-grid fraction).  Hours failing the frame
+saturation test (qc.frame_saturation_bad) are written to the CSV with rejected=1
+and are NOT accumulated.
 
 Outputs:  OUT/scan/YYYY/acrr_scan_YYYYMM.nc  and  acrr_scan_hourly_YYYYMM.csv
 """
@@ -29,13 +31,13 @@ import time
 
 import numpy as np
 
-from . import io
+from . import io, qc
 
 THRESHOLDS = (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 40.0)
 TOP = io.LEVEL_MAX * (1 - 1e-4)
 HOURLY_FIELDS = ["end", "file_day", "index", "fmt", "time_units_assumed", "n_cov",
                  "wet_0.1", "wet_0.5", "wet_1", "wet_5", "mean", "max", "n_top",
-                 "raw_offgrid", "n_nodes", "absent_nodes", "missing_nodes"]
+                 "raw_offgrid", "n_nodes", "absent_nodes", "missing_nodes", "rejected"]
 
 
 def month_bounds(year: int, month: int) -> tuple[dt.datetime, dt.datetime]:
@@ -70,7 +72,7 @@ def scan_month(year: int, month: int, root: str, out: str, overwrite: bool = Fal
     nodes = io.KNOWN_NODES
     node_hours = np.zeros(len(nodes), np.int32)
     first_path = None
-    formats, read_ends = {}, []
+    formats, read_ends, n_rejected = {}, [], 0
     tmp_csv = csv_path + ".tmp"
     with open(tmp_csv, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=HOURLY_FIELDS)
@@ -78,6 +80,17 @@ def scan_month(year: int, month: int, root: str, out: str, overwrite: bool = Fal
         for h in io.iter_hours(start, end, root=root, harmonize=harmonize, log=log):
             a = h.data
             cov = ~np.isnan(a)
+            fst = qc.frame_stats(a)
+            rejected = qc.frame_saturation_bad(fst)
+            if rejected:
+                n_rejected += 1
+                log(f"REJECTED frame {io.iso(h.end)}: {fst['n_top']} saturated of {fst['n_wet']} wet px")
+                w.writerow({"end": io.iso(h.end), "file_day": f"{h.info.day:%Y%m%d}",
+                            "index": h.index, "fmt": h.info.fmt, "n_cov": fst["n_cov"],
+                            "wet_0.1": f"{fst['wet_frac']:.5f}", "mean": f"{fst['mean']:.5f}",
+                            "n_top": fst["n_top"], "rejected": 1})
+                read_ends.append(h.end)
+                continue
             if acc is None:
                 shape = a.shape
                 first_path = h.info.path
@@ -129,6 +142,7 @@ def scan_month(year: int, month: int, root: str, out: str, overwrite: bool = Fal
                 "n_nodes": len(h.info.nodes),
                 "absent_nodes": ";".join(absent),
                 "missing_nodes": ";".join(h.info.missing_nodes),
+                "rejected": 0,
             })
             formats[h.info.fmt] = formats.get(h.info.fmt, 0) + 1
             read_ends.append(h.end)
@@ -136,14 +150,14 @@ def scan_month(year: int, month: int, root: str, out: str, overwrite: bool = Fal
     n_read = len(read_ends)
     missing = np.setdiff1d(expected, np.asarray(read_ends, np.int64))
     log(f"read {n_read} of {len(expected)} hours, formats {formats}, "
-        f"{len(missing)} missing")
+        f"{len(missing)} missing, {n_rejected} rejected frames")
     if acc is None:
         os.remove(tmp_csv)
         log("no data for this month, nothing written")
         return 0
 
     write_scan_nc(nc_path, acc, node_hours, nodes, first_path, year, month,
-                  expected, n_read, missing, formats, harmonize)
+                  expected, n_read - n_rejected, missing, formats, harmonize, n_rejected)
     os.replace(tmp_csv, csv_path)
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     log(f"wrote {nc_path} ({os.path.getsize(nc_path)/1e6:.1f} MB) "
@@ -152,7 +166,7 @@ def scan_month(year: int, month: int, root: str, out: str, overwrite: bool = Fal
 
 
 def write_scan_nc(path, acc, node_hours, nodes, grid_from, year, month, expected,
-                  n_read, missing, formats, harmonize):
+                  n_read, missing, formats, harmonize, n_rejected=0):
     import netCDF4
     grid = io.read_grid(grid_from)
     ny, nx = acc["n_valid"].shape
@@ -214,6 +228,7 @@ def write_scan_nc(path, acc, node_hours, nodes, grid_from, year, month, expected
             "n_hours_expected": len(expected),
             "n_hours_read": n_read,
             "n_hours_missing": len(missing),
+            "n_hours_rejected": n_rejected,
             "complete": int(len(missing) == 0),
             "formats": ";".join(f"{k}:{v}" for k, v in sorted(formats.items())),
             "harmonized_to_8bit_levels": int(harmonize),

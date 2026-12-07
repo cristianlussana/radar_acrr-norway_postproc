@@ -1,0 +1,74 @@
+import datetime as dt
+import os
+
+import netCDF4
+import numpy as np
+
+from acrr_norway import daily, io, scan, static
+from synth import make_day
+
+NY, NX = 60, 50
+FOOT = (slice(40, 55), slice(30, 45))   # nohgb false-zero footprint
+CLUTTER = (20, 10)
+HOT = (30, 20)
+BLOB = (slice(5, 15), slice(30, 40))
+LONE = (50, 47)
+SAT = (30, 40)
+BAD_DAY, BAD_STEP = dt.date(2022, 1, 15), 12   # corrupted frame 2022-01-15T12
+
+
+def build(root):
+    for d in range(1, 21):
+        day = dt.date(2022, 1, d)
+        hgb_absent = d % 2 == 0
+
+        def modify(a, hgb_absent=hgb_absent, day=day):
+            a[:, :, 25:] = 0                   # dry east half
+            a[:, BLOB[0], BLOB[1]] = 2.0
+            a[:, FOOT[0], FOOT[1]] = 0.0 if hgb_absent else 1.0
+            a[:, CLUTTER[0], CLUTTER[1]] = 3.0
+            a[::5, HOT[0], HOT[1]] = 100.0
+            if day == dt.date(2022, 1, 15):
+                a[13, LONE[0], LONE[1]] = 5.0  # lone echo, hour ending 13 UTC
+                a[10, SAT[0], SAT[1]] = 100.0  # isolated saturated pixel
+                a[BAD_STEP, :, :] = 100.0      # corrupted frame
+            return a
+        nodes = "nober" + ("" if hgb_absent else ",nohgb")
+        make_day(root, day, ny=NY, nx=NX, nodes=nodes, modify=modify)
+
+
+def test_daily_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(static, "FORCED_BOUNDARIES", ())
+    monkeypatch.setattr(static, "HOT_TOP_RATE", 0.01)   # one-month synthetic epoch
+    root, out = str(tmp_path / "root"), str(tmp_path / "out")
+    build(root)
+    scan.scan_month(2022, 1, root, out)
+    with netCDF4.Dataset(scan.out_paths(out, 2022, 1)[0]) as nc:
+        assert nc.n_hours_rejected == 1                 # corrupted frame not accumulated
+    assert static.analyze(out) == 0
+    # window 2022-01-15T06 .. 2022-01-16T06 : nohgb absent on the 16th, present on the 15th
+    windows = [(dt.datetime(2022, 1, 15, 6), dt.datetime(2022, 1, 16, 6)),
+               (dt.datetime(2022, 1, 16, 6), dt.datetime(2022, 1, 17, 6))]
+    assert daily.run_windows(windows, root, out, os.path.join(out, "static")) == 0
+    p = daily.out_path(out, dt.datetime(2022, 1, 16, 6), 24)
+    with netCDF4.Dataset(p) as nc:
+        nc.set_auto_mask(False)
+        assert nc.n_hours_window == 24 and nc.n_hours_rejected == 1
+        assert "2022-01-15T12" in nc.rejected_hours
+        nv = nc["n_valid"][0]
+        tot = nc["total"][0]
+        # static masks: clutter and hot pixel always missing
+        assert nv[CLUTTER] == 0 and nv[HOT] == 0 and np.isnan(tot[CLUTTER])
+        # blob: 23 valid hours x 2 mm
+        assert nv[BLOB[0], BLOB[1]].min() == 23
+        np.testing.assert_allclose(tot[BLOB[0], BLOB[1]], 46.0, rtol=0.02)
+        # footprint: 16th 00-06 UTC nohgb absent -> missing (7 h ending 00..06)
+        assert (nc["n_outage"][0][FOOT[0], FOOT[1]] == 7).mean() > 0.8
+        assert (nv[FOOT[0], FOOT[1]] == 16).mean() > 0.8      # 23 - 7
+        # lone echo removed, isolated saturated pixel missing
+        assert nc["n_speckle_removed"][0][LONE] == 1 and tot[LONE] == 0
+        assert nc["n_sat_removed"][0][SAT] == 1 and nv[SAT] == 22
+        assert nc["n_wet_1"][0][BLOB[0], BLOB[1]].min() == 23
+        # blob wet every hour; the rejected hour 12 splits it: 07..11 (5 h) and 13..06 (18 h)
+        assert nc["longest_spell"][0][BLOB[0], BLOB[1]].min() == 18
+        assert nc["n_spells"][0][BLOB[0], BLOB[1]].max() == 2
