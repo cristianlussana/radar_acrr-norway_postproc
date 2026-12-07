@@ -179,6 +179,13 @@ tools/           standalone checks
      time_centroid, conc_max, conc_top3, n_spells, longest_spell, total_nbh5/25,
      wetfrac_nbh25, QC counters; amounts missing below 20/24 valid hours;
    * output daily/YYYY/MM/acrr_24h_YYYYMMDDHH.nc (window end), ~4 s and ~1.1 GB per window.
+   * 0006 (first daily run, Feb 2023): daily maxima of 150-460 mm at three fixed small
+     clusters (58.65N 6.88E, 61.67-61.80N 5.10-5.17E, 60.35N 11.48-11.52E; positions
+     match wind farms built during the 2017-2025 epoch), flagged only as "spoke"
+     (ratio_az 2.0-2.5). Fixes: static bit 32 "strong" (ratio_az > 2.0) masked in
+     the daily QC; persistent-echo test per window (>= 8 h >= 1 mm/h, total >= 3x the
+     11 km median + 20 mm, cluster <= 30 px, cluster max >= 2x the max of the ring of
+     pixels around it) -> missing for the window, layer `persistent_echo`.
    * Static: no epoch boundaries from coverage stops in the last 6 months (a long outage
      looks like a stop); known events are forced boundaries instead: 2017-08 (format)
      and 2026-07 (Stad sector 218-271 deg blanked since 2026-06-27, construction).

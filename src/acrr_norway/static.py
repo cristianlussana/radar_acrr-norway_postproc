@@ -22,7 +22,7 @@ Pass B (all months)
       noise_az           local std of log(ratio_az) (noisy sectors)
       top_rate           fraction of hours at the 47.62 mm/h saturation level
       qc_static          bit flags: 1 clutter, 2 spoke, 4 blockage, 8 hot pixel,
-                         16 noisy sector
+                         16 noisy sector, 32 strong (ratio_az > 2: e.g. wind farms)
       per radar (new format only):
       absent_valid_frac  valid hours while the radar is absent / absent hours
       absent_ratio       wet freq. while absent / while present (valid hours only)
@@ -60,6 +60,8 @@ CLUTTER_RATIO = 2.5
 CLUTTER_MIN_EXCESS = 0.02
 SPOKE_RATIO = 1.5
 SPOKE_MIN_EXCESS = 0.01
+STRONG_RATIO = 2.0        # ratio_az above this: masked in the daily QC (wind farms, masts)
+STRONG_MIN_EXCESS = 0.02
 BLOCK_RATIO = 0.6
 BLOCK_MIN_REF = 0.02
 NOISE_WINDOW = 11         # km
@@ -71,7 +73,7 @@ FOOT_RATIO = 0.25
 FOOT_MIN_FREQ = 0.01
 FOOT_MIN_SIZE = 50
 
-QC_CLUTTER, QC_SPOKE, QC_BLOCK, QC_HOT, QC_NOISY = 1, 2, 4, 8, 16
+QC_CLUTTER, QC_SPOKE, QC_BLOCK, QC_HOT, QC_NOISY, QC_STRONG = 1, 2, 4, 8, 16, 32
 
 I01 = THRESHOLDS.index(0.1)
 I1 = THRESHOLDS.index(1.0)
@@ -276,6 +278,7 @@ class EpochAccumulator:
         qc[valid & (ratio_az < BLOCK_RATIO) & (ref > BLOCK_MIN_REF)] |= QC_BLOCK
         qc[valid & (top_rate > HOT_TOP_RATE)] |= QC_HOT
         qc[valid & (noise > NOISE_STD)] |= QC_NOISY
+        qc[valid & (ratio_az > STRONG_RATIO) & (f01 - ref > STRONG_MIN_EXCESS)] |= QC_STRONG
 
         nn = len(self.nodes)
         absent_ratio = np.full((nn,) + self.shape, np.nan, np.float32)
@@ -362,11 +365,12 @@ def write_epoch(path, k, acc: EpochAccumulator, grid_from: str, sites: dict):
         var("top_rate", p["top_rate"], long_name="fraction of valid hours at saturation level")
         var("qc_static", p["qc_static"],
             long_name="static quality flags",
-            flag_masks=np.array([QC_CLUTTER, QC_SPOKE, QC_BLOCK, QC_HOT, QC_NOISY], np.uint8),
-            flag_meanings="clutter spoke blockage hot_pixel noisy_sector",
+            flag_masks=np.array([QC_CLUTTER, QC_SPOKE, QC_BLOCK, QC_HOT, QC_NOISY, QC_STRONG],
+                                np.uint8),
+            flag_meanings="clutter spoke blockage hot_pixel noisy_sector strong",
             comment=(f"clutter: ratio_local>{CLUTTER_RATIO}; spoke: ratio_az>{SPOKE_RATIO}; "
                      f"blockage: ratio_az<{BLOCK_RATIO}; hot: top_rate>{HOT_TOP_RATE}; "
-                     f"noisy: noise_az>{NOISE_STD}"))
+                     f"noisy: noise_az>{NOISE_STD}; strong: ratio_az>{STRONG_RATIO}"))
         var("absent_valid_frac", p["absent_vfrac"], dims=("node", "Yc", "Xc"),
             long_name="valid hours while the radar is absent / absent hours")
         var("absent_ratio", p["absent_ratio"], dims=("node", "Yc", "Xc"),
@@ -390,7 +394,7 @@ def write_epoch(path, k, acc: EpochAccumulator, grid_from: str, sites: dict):
     stats = {"n_covered": int(valid.sum()),
              "active_radars": " ".join(c for c, a in p["active"].items() if a)}
     for name, bit in (("clutter", QC_CLUTTER), ("spoke", QC_SPOKE), ("blockage", QC_BLOCK),
-                      ("hot", QC_HOT), ("noisy", QC_NOISY)):
+                      ("hot", QC_HOT), ("noisy", QC_NOISY), ("strong", QC_STRONG)):
         stats[f"n_{name}"] = int(((qc & bit) > 0).sum())
     fp = []
     for j, n in enumerate(acc.nodes):

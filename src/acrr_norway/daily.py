@@ -9,7 +9,14 @@ For a window [start, end] (hours whose accumulation interval lies inside it):
 4. outage QC (files with a radar list): pixels in the "false zero" footprint
    (footprint == 2) of a radar absent from the day's list -> missing;
 5. pixel QC: isolated saturated pixels -> missing, speckle -> 0;
-6. statistics over the window hours (NaN = missing).
+6. persistent echoes: pixels wet (>= 1 mm/h) in >= PERSIST_MIN_HOURS hours AND with
+   a window total >= PERSIST_FACTOR x the neighbourhood median + PERSIST_MIN_EXCESS
+   -> missing for the whole window (clutter appearing within an epoch, e.g. new wind farms, or clutter
+   that comes and goes; real convective maxima last only a few hours).  Only small
+   clusters (<= PERSIST_MAX_SIZE px) that stand out against the pixels directly around
+   them (cluster max >= PERSIST_BORDER_FACTOR x their max) are removed, so edges and
+   corners of real rain areas stay;
+7. statistics over the window hours (NaN = missing).
 
 Amount and count statistics are set to missing where fewer than
 MIN_VALID_FRAC of the window hours are valid; n_valid is always written.
@@ -29,10 +36,16 @@ from collections import OrderedDict
 import numpy as np
 
 from . import io, qc
-from .static import QC_CLUTTER, QC_HOT, QC_NOISY, QC_SPOKE, QC_BLOCK
+from .static import QC_CLUTTER, QC_HOT, QC_NOISY, QC_SPOKE, QC_BLOCK, QC_STRONG, neighbourhood_median
 
 BUFFER_HOURS = 3
-STATIC_MASK_BITS = QC_CLUTTER | QC_HOT | QC_NOISY
+STATIC_MASK_BITS = QC_CLUTTER | QC_HOT | QC_NOISY | QC_STRONG
+PERSIST_MIN_HOURS = 8
+PERSIST_FACTOR = 3.0
+PERSIST_MIN_EXCESS = 20.0             # mm
+PERSIST_WINDOW = 11                   # km (median sampled every 2 km)
+PERSIST_MAX_SIZE = 30                 # px; larger connected areas (edges of real rain bands) kept
+PERSIST_BORDER_FACTOR = 2.0           # cluster max >= this x max total of the pixels around it
 MIN_VALID_FRAC = 0.83                 # 20 of 24 hours
 WET_THRESHOLDS = (0.2, 0.5, 1.0, 2.0, 5.0)
 SPELL_THRESHOLD = 0.2
@@ -177,6 +190,40 @@ def process_window(start: dt.datetime, end: dt.datetime, hours: "OrderedDict[int
         a[sp] = 0.0
         stack[i] = a
 
+    # ---- persistent echoes ------------------------------------------------------------
+    raw_total = np.zeros(shape, np.float32)
+    raw_n1 = np.zeros(shape, np.uint8)
+    cov_any = np.zeros(shape, bool)
+    for i in range(nwin):
+        a = stack[i]
+        v = ~np.isnan(a)
+        cov_any |= v
+        raw_total += np.where(v, a, np.float32(0))
+        raw_n1 += v & (np.where(v, a, 0) >= 1.0 * (1 - 1e-4))
+    cand = (raw_n1 >= PERSIST_MIN_HOURS) & (raw_total >= PERSIST_MIN_EXCESS)
+    persistent = np.zeros(shape, bool)
+    if cand.any():
+        med_t = neighbourhood_median(raw_total, cov_any, PERSIST_WINDOW)
+        persistent = cand & (raw_total >= PERSIST_FACTOR * med_t + PERSIST_MIN_EXCESS)
+        if persistent.any():
+            from scipy import ndimage
+            st8 = np.ones((3, 3), bool)
+            lab, n = ndimage.label(persistent, structure=st8)
+            idx = np.arange(1, n + 1)
+            sizes = ndimage.sum(persistent, lab, index=idx)
+            cmax = ndimage.maximum(raw_total, lab, index=idx)
+            # max total in the 1-px ring around each cluster
+            ring_val = np.where(cov_any & ~persistent, raw_total, -1.0)
+            grown = ndimage.grey_dilation(lab, footprint=st8)
+            ring = (grown > 0) & (lab == 0)
+            rmax = ndimage.maximum(ring_val, np.where(ring, grown, 0), index=idx)
+            keep = np.zeros(n + 1, bool)
+            keep[1:] = (sizes <= PERSIST_MAX_SIZE) & (cmax >= PERSIST_BORDER_FACTOR * np.maximum(rmax, 0))
+            persistent = keep[lab]
+        if persistent.any():
+            stack[:, persistent] = np.nan
+    del raw_total, raw_n1
+
     # ---- statistics (running accumulation, float32, low memory) -------------------
     n_valid = np.zeros(shape, np.uint8)
     total = np.zeros(shape, np.float32)
@@ -230,6 +277,7 @@ def process_window(start: dt.datetime, end: dt.datetime, hours: "OrderedDict[int
         out[f"total_nbh{r}"] = box_mean(out["total"], r)
     wetf = np.where(np.isfinite(out["total"]), (out["total"] >= NBH_WET_TOTAL).astype(np.float32), np.nan)
     out[f"wetfrac_nbh{NBH_RADII_KM[-1]}"] = box_mean(wetf, NBH_RADII_KM[-1])
+    out["persistent_echo"] = persistent.astype(np.uint8)
     out["n_outage"] = n_outage
     out["n_sat_removed"] = n_sat
     out["n_speckle_removed"] = n_speckle
@@ -242,6 +290,7 @@ def process_window(start: dt.datetime, end: dt.datetime, hours: "OrderedDict[int
         "n_hours_window": nwin,
         "n_hours_read": int(sum(e in hours for e in wanted)),
         "n_hours_rejected": len(rejected),
+        "n_persistent_echo_px": int(persistent.sum()),
         "rejected_hours": " ".join(io.iso(e) for e in rejected),
         "missing_hours": " ".join(io.iso(e) for e in wanted if e not in hours),
         "formats": " ".join(sorted({hours[e].info.fmt for e in wanted if e in hours})),
@@ -264,11 +313,13 @@ ATTRS = {
     "n_spells": dict(long_name=f"number of wet spells (>= {SPELL_THRESHOLD} mm/h)"),
     "longest_spell": dict(units="h", long_name=f"longest wet spell (>= {SPELL_THRESHOLD} mm/h)"),
     "n_outage": dict(long_name="hours set missing because a radar was absent (false-zero footprint)"),
+    "persistent_echo": dict(long_name="1: pixel set missing for the window (persistent echo)"),
     "n_sat_removed": dict(long_name="hours with an isolated saturated value set missing"),
     "n_speckle_removed": dict(long_name="hours with an isolated echo set to 0"),
     "qc_static": dict(long_name="static quality flags of the network epoch",
-                      flag_masks=np.array([QC_CLUTTER, QC_SPOKE, QC_BLOCK, QC_HOT, QC_NOISY], np.uint8),
-                      flag_meanings="clutter spoke blockage hot_pixel noisy_sector"),
+                      flag_masks=np.array([QC_CLUTTER, QC_SPOKE, QC_BLOCK, QC_HOT, QC_NOISY, QC_STRONG],
+                                          np.uint8),
+                      flag_meanings="clutter spoke blockage hot_pixel noisy_sector strong"),
     "ratio_az": dict(long_name="static wet frequency / azimuthal reference (1 = normal)"),
 }
 
@@ -377,7 +428,8 @@ def run_windows(windows: list[tuple[dt.datetime, dt.datetime]], root: str, out: 
         write_window(p, res, harmonize)
         m = res["meta"]
         log(f"wrote {os.path.basename(p)}: {m['n_hours_read']}/{m['n_hours_window']} h, "
-            f"rejected {m['n_hours_rejected']} [{m['rejected_hours']}], static {m['static_epoch_file']}")
+            f"rejected {m['n_hours_rejected']} [{m['rejected_hours']}], "
+            f"persistent echo px {m['n_persistent_echo_px']}, static {m['static_epoch_file']}")
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     log(f"{len(todo)} windows in {time.time() - t0:.0f}s, peak memory {peak:.0f} MB")
     return 0

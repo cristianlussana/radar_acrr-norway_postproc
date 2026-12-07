@@ -12,8 +12,13 @@ FOOT = (slice(40, 55), slice(30, 45))   # nohgb false-zero footprint
 CLUTTER = (20, 10)
 HOT = (30, 20)
 BLOB = (slice(5, 15), slice(30, 40))
+INNER = (slice(6, 14), slice(31, 39))   # blob without its corners (wet 100 % of the month:
+                                        # the static test may flag a corner as clutter)
 LONE = (50, 47)
 SAT = (30, 40)
+PERSIST = (slice(8, 10), slice(45, 47)) # 2x2 clutter echo only on the 15th (not in static maps;
+                                        # a single pixel would already be removed as speckle)
+CONV = (slice(20, 25), slice(40, 45))   # 2-hour convective cell on the 15th
 BAD_DAY, BAD_STEP = dt.date(2022, 1, 15), 12   # corrupted frame 2022-01-15T12
 
 
@@ -31,6 +36,8 @@ def build(root):
             if day == dt.date(2022, 1, 15):
                 a[13, LONE[0], LONE[1]] = 5.0  # lone echo, hour ending 13 UTC
                 a[10, SAT[0], SAT[1]] = 100.0  # isolated saturated pixel
+                a[:, PERSIST[0], PERSIST[1]] = 6.0
+                a[16:18, CONV[0], CONV[1]] = 20.0
                 a[BAD_STEP, :, :] = 100.0      # corrupted frame
             return a
         nodes = "nober" + ("" if hgb_absent else ",nohgb")
@@ -60,15 +67,19 @@ def test_daily_end_to_end(tmp_path, monkeypatch):
         # static masks: clutter and hot pixel always missing
         assert nv[CLUTTER] == 0 and nv[HOT] == 0 and np.isnan(tot[CLUTTER])
         # blob: 23 valid hours x 2 mm
-        assert nv[BLOB[0], BLOB[1]].min() == 23
-        np.testing.assert_allclose(tot[BLOB[0], BLOB[1]], 46.0, rtol=0.02)
+        assert nv[INNER].min() == 23
+        np.testing.assert_allclose(tot[INNER], 46.0, rtol=0.02)
         # footprint: 16th 00-06 UTC nohgb absent -> missing (7 h ending 00..06)
         assert (nc["n_outage"][0][FOOT[0], FOOT[1]] == 7).mean() > 0.8
         assert (nv[FOOT[0], FOOT[1]] == 16).mean() > 0.8      # 23 - 7
         # lone echo removed, isolated saturated pixel missing
         assert nc["n_speckle_removed"][0][LONE] == 1 and tot[LONE] == 0
         assert nc["n_sat_removed"][0][SAT] == 1 and nv[SAT] == 22
-        assert nc["n_wet_1"][0][BLOB[0], BLOB[1]].min() == 23
+        assert nc["n_wet_1"][0][INNER].min() == 23
+        # persistent echo removed for the window, convective cell and blob edges kept
+        assert (nc["persistent_echo"][0][PERSIST] == 1).all() and np.isnan(tot[PERSIST]).all()
+        assert nc["persistent_echo"][0].sum() == 4
+        np.testing.assert_allclose(tot[CONV[0], CONV[1]], 40.0, rtol=0.03)
         # blob wet every hour; the rejected hour 12 splits it: 07..11 (5 h) and 13..06 (18 h)
-        assert nc["longest_spell"][0][BLOB[0], BLOB[1]].min() == 18
-        assert nc["n_spells"][0][BLOB[0], BLOB[1]].max() == 2
+        assert nc["longest_spell"][0][INNER].min() == 18
+        assert nc["n_spells"][0][INNER].max() == 2
