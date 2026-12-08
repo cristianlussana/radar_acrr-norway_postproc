@@ -12,10 +12,12 @@ Step 1  norm-hist --year YYYY
 Step 2  norm --month YYYY-MM [--exclude-years 2020,2023]
     Reference of each block = sum of the histograms of the same season
     (+-SEASON_DEKADS dekads, cyclic) in +-REF_YEARS years around the window's year,
-    excluding the given years, and restricted to the block's *local network epoch*:
+    excluding the given years, and restricted to the block's *local segment*:
     a network boundary (static/epochs.csv) only cuts the reference in blocks whose
     radar coverage or nearest radar changes across it (e.g. the Stad sector blanked
-    in 2026-07 cuts only the blocks of that sector).  Each pixel value x gets
+    in 2026-07 cuts only the blocks of that sector), and a calibration step detected
+    for a radar (static/steps.csv, see steps.py) cuts it in the blocks where that
+    radar is the nearest one.  Each pixel value x gets
       <var>_pct  position in the reference distribution, in (0, 1)
                  (dry / count classes: middle of the class; within a continuous
                  class: log interpolation)
@@ -276,13 +278,68 @@ def local_epochs(out: str, epochs: list[dict], ny: int, nx: int) -> np.ndarray |
     return lid
 
 
+class LocalIds:
+    """Local segment id per month and block (epochs + detected steps)."""
+
+    def __init__(self, months: list[str], ids: np.ndarray):
+        self.months, self.ids = months, ids
+        self.index = {m: i for i, m in enumerate(months)}
+
+    def of(self, yyyymm: str) -> np.ndarray:
+        if yyyymm in self.index:
+            return self.ids[self.index[yyyymm]]
+        return self.ids[0] if yyyymm < self.months[0] else self.ids[-1]
+
+
+def _month_range(first: str, last: str) -> list[str]:
+    y, m = int(first[:4]), int(first[4:])
+    out = []
+    while f"{y:04d}{m:02d}" <= last:
+        out.append(f"{y:04d}{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def block_radar(xc, yc, ny: int, nx: int) -> np.ndarray:
+    """Code of the nearest radar (all known sites, within range) at each block centre."""
+    from . import radars
+    nby, nbx = block_shape(ny, nx)
+    cy = np.minimum(np.arange(nby) * BLOCK + BLOCK // 2, ny - 1)
+    cx = np.minimum(np.arange(nbx) * BLOCK + BLOCK // 2, nx - 1)
+    sites = radars.site_xy()
+    idx, _, _, _ = radars.nearest_radar(np.asarray(xc)[cx], np.asarray(yc)[cy], sites)
+    codes = np.array(list(sites) + [""], dtype=object)
+    return codes[idx.ravel()]
+
+
+def local_ids(out: str, epochs: list[dict], ny: int, nx: int, xc=None, yc=None,
+              steps: dict | None = None) -> LocalIds | None:
+    if not epochs:
+        return None
+    from . import steps as steps_mod
+    lid_e = local_epochs(out, epochs, ny, nx)
+    months = _month_range(epochs[0]["first_month"], epochs[-1]["last_month"])
+    steps = steps_mod.load_steps(out) if steps is None else steps
+    zone = block_radar(xc, yc, ny, nx) if (steps and xc is not None) else None
+    inc = np.zeros(lid_e.shape[1], np.int32)
+    ids = np.zeros((len(months), lid_e.shape[1]), np.int32)
+    for i, m in enumerate(months):
+        if zone is not None:
+            for code, ms in steps.items():
+                if m in ms:
+                    inc += zone == code
+        ids[i] = lid_e[epoch_of(m, epochs)].astype(np.int32) * 1000 + inc
+    return LocalIds(months, ids)
+
+
 # ---------------------------------------------------------------------------------
 # step 2
 # ---------------------------------------------------------------------------------
 def reference(out: str, var: str, year: int, dekad: int, epochs, lid, exclude: set[int], cache: dict):
     """Summed counts (nblocks, nclass) of `var` and the list of (year, dekad) used."""
     import netCDF4
-    e_t = epoch_of(f"{year:04d}{dekad // 3 + 1:02d}", epochs)
+    m_t = f"{year:04d}{dekad // 3 + 1:02d}"
+    lid_t = lid.of(m_t) if lid is not None else None
     ref, used = None, []
     for y in range(year - REF_YEARS, year + REF_YEARS + 1):
         if y in exclude:
@@ -302,8 +359,7 @@ def reference(out: str, var: str, year: int, dekad: int, epochs, lid, exclude: s
             if h is None:
                 continue
             if lid is not None:
-                e_s = epoch_of(f"{y:04d}{k // 3 + 1:02d}", epochs)
-                same = lid[e_s] == lid[e_t]
+                same = lid.of(f"{y:04d}{k // 3 + 1:02d}") == lid_t
                 if not same.any():
                     continue
                 h = np.where(same[:, None], h, 0)
@@ -393,8 +449,9 @@ def normalise_month(year: int, month: int, out: str, exclude: set[int], nhours: 
     t0 = time.time()
     with netCDF4.Dataset(todo[0][0]) as nc:
         ny, nx = nc.dimensions["Yc"].size, nc.dimensions["Xc"].size
+        xc, yc = np.asarray(nc["Xc"][:]), np.asarray(nc["Yc"][:])
     bidx = block_index(ny, nx)
-    lid = local_epochs(out, epochs, ny, nx)
+    lid = local_ids(out, epochs, ny, nx, xc, yc)
     days, used_years = {}, {}
     for f, op in todo:
         os.makedirs(os.path.dirname(op), exist_ok=True)
@@ -440,7 +497,8 @@ def normalise_month(year: int, month: int, out: str, exclude: set[int], nhours: 
                 "ref_years_half_window": REF_YEARS, "season_half_window_dekads": SEASON_DEKADS,
                 "block_km": BLOCK, "min_ref_samples": MIN_REF,
                 "network_epoch": epoch_of(f"{days[f]:%Y%m}", epochs),
-                "local_epochs": int(lid is not None),
+                "local_segments": int(lid is not None),
+                "calibration_steps_used": int(os.path.exists(os.path.join(out, "static", "steps.csv"))),
                 "history": f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%dT%H:%M:%SZ} acrr_norway norm"})
         os.replace(op + ".tmp", op)
     log(f"{year}-{month:02d}: {len(todo)} windows normalised ({', '.join(VARS)}) in {time.time() - t0:.0f}s "

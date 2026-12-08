@@ -10,6 +10,7 @@
   daily  --start 2026-12-03T06 --end 2026-12-04T06      one window, or
          --month 2026-11 [--end-hour 6] [--hours 24]   all windows ending in a month
          window statistics with QC (see acrr_norway.daily)
+  steps  calibration steps per radar from the monthly scans (see acrr_norway.steps)
   norm-hist --year 2022           step 1 of the percentile normalisation
   norm --month 2022-01 [--exclude-years 2020,2023]   step 2 (see acrr_norway.norm)
 """
@@ -77,6 +78,11 @@ def _years(text):
     return {int(y) for y in text.replace(" ", "").split(",") if y} if text else set()
 
 
+def cmd_steps(args) -> int:
+    from . import steps
+    return steps.run(args.out)
+
+
 def cmd_norm_hist(args) -> int:
     from . import norm
     return norm.build_hist(args.year, args.out, args.hours, args.overwrite)
@@ -123,6 +129,10 @@ def main(argv=None) -> int:
     pd.add_argument("--overwrite", action="store_true")
     pd.add_argument("--raw", action="store_true", help="do not harmonize old format")
     pd.set_defaults(func=cmd_daily)
+
+    pst = sub.add_parser("steps", help="calibration steps per radar from the scans")
+    pst.add_argument("--out", default=DEFAULT_OUT)
+    pst.set_defaults(func=cmd_steps)
 
     pn = sub.add_parser("norm-hist", help="yearly block histograms of window totals")
     pn.add_argument("--year", type=int, required=True)

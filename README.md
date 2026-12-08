@@ -32,6 +32,7 @@ qsub jobs/static.sh                   # epochs, footprints, static maps -> $OUT/
 python3 -m acrr_norway daily --start 2026-12-03T06 --end 2026-12-04T06   # one window
 qsub -t 203 jobs/daily_month.sh       # all 06-06 UTC windows ending in 2026-11
 qsub jobs/daily_month.sh              # 2010-01 .. 2026-12 -> $OUT/daily/YYYY/MM/
+python3 -m acrr_norway steps          # calibration steps per radar -> $OUT/static/steps.csv, .png (also in static.sh)
 qsub jobs/norm_hist.sh                # percentile normalisation, step 1 (per year)
 qsub jobs/norm_month.sh               # step 2 (per month) -> $OUT/norm/YYYY/MM/  (only after ALL step-1 jobs finished)
 EXCLUDE=2020,2023 EXTRA="--overwrite" qsub -v EXCLUDE,EXTRA jobs/norm_month.sh   # with test years

@@ -9,7 +9,8 @@
 #$ -o /dev/null
 #$ -j y
 #
-# Coverage epochs, radar footprints and static quality maps from all monthly scans.
+# Network epochs, radar footprints, static quality maps and calibration steps
+# (static/steps.csv, steps.png) from all monthly scans.
 #   qsub jobs/static.sh
 # Output: $OUT/static/  (monthly_summary.csv/.png, epochs.csv, epoch_NN_*.nc)
 
@@ -22,7 +23,7 @@ exec >> "$OUT/logs/static/static_$(date -u +%Y%m%dT%H%M).log" 2>&1
 source ~/etc/profile_rhel8_python.sh
 export PYTHONPATH="$REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 echo "=== $(date -u +%FT%TZ) host=$(hostname) job=${JOB_ID:-}"
-python3 -m acrr_norway static --out "$OUT"
+python3 -m acrr_norway static --out "$OUT" && python3 -m acrr_norway steps --out "$OUT"
 rc=$?
 echo "=== $(date -u +%FT%TZ) exit=$rc"
 exit $rc

@@ -227,4 +227,17 @@ tools/           standalone checks
      tools/drift_check.py: NaN-aware drift plot for the three variables.
      Known limit: blocks whose data source changes without a coverage or nearest-radar
      change (e.g. Stad sector now seen by Bømlo at far range) are not cut.
+   * 0011/0012: drift check on the mean percentile (0.5 by construction): all three
+     variables 0.45-0.55 for 2010-2026, while raw max_1h shares jump 2-4x in steps
+     lasting 1-2 years (south 2014, 2019-20; north 2025-26). Residual bumps coincide
+     with these steps. 0012 detects steps per radar (steps.py): monthly wet / heavy /
+     intensity statistics of the radar's zone (nearest radar, 20-150 km, static QC
+     flags excluded) relative to its 3 nearest active radars (removes the weather),
+     calendar-month climatology removed, circular binary segmentation (steps or
+     episodes >= 30 %, segments >= 6 months, t >= 6 robust s.e.); steps.csv/png.
+     Detected steps cut the normalisation reference in the blocks where that radar is
+     the nearest (norm.local_ids: monthly local segment ids = epochs + steps).
+     Trade-off: inside a short segment the reference has fewer years, so part of the
+     real interannual signal of that segment is normalised away; detection is
+     therefore conservative and listed for checking.
 6. (dropped: aggregation and zarr are done in anemoi-datasets.)

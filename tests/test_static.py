@@ -81,3 +81,7 @@ def test_static_end_to_end(tmp_path, monkeypatch):
         assert np.isnan(nc["freq_ge_0.1"][5, 3])   # not covered in epoch 0
         assert (nc["nearest_radar"][:] == -1).all()  # synthetic grid far from real radars
     assert os.path.exists(os.path.join(sdir, "monthly_summary.csv"))
+    # step detection runs on the scans (synthetic grid lies outside all radar zones)
+    from acrr_norway import steps
+    assert steps.run(out) == 0
+    assert open(os.path.join(sdir, "steps.csv")).read().startswith("radar,month,stat")

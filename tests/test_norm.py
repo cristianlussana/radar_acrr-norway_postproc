@@ -105,11 +105,29 @@ def test_exclude_years_and_local_epochs(tmp_path):
     near = np.zeros((NY, NX), np.int8)
     _static(out, [("201901", "201912"), ("202001", "202112")], [cov0, cov1], [near, near])
     epochs = norm.load_epochs(out)
-    lid = norm.local_epochs(out, epochs, NY, NX)
+    lid_e = norm.local_epochs(out, epochs, NY, NX)
     nby, nbx = norm.block_shape(NY, NX)
-    lid_b = lid.reshape(2, nby, nbx)
+    lid_b = lid_e.reshape(2, nby, nbx)
     assert (lid_b[1][:, :4] == 0).all() and (lid_b[1][:, 4:] == 1).all()
+    lid = norm.local_ids(out, epochs, NY, NX)
     ref, used = norm.reference(out, "total", 2020, k, epochs, lid, set(), {})
     refb = ref.reshape(nby, nbx, -1).sum(axis=2)
     # west blocks use 2019-2021 (3 years), east blocks only 2020-2021 (2 years)
     assert refb[0, 0] == 3 * refb[0, -1] / 2
+
+
+def test_local_ids_with_steps(tmp_path, monkeypatch):
+    out = str(tmp_path)
+    cov = np.ones((NY, NX))
+    near = np.zeros((NY, NX), np.int8)
+    _static(out, [("201901", "202112")], [cov], [near])
+    epochs = norm.load_epochs(out)
+    nby, nbx = norm.block_shape(NY, NX)
+    zone = np.array(["nohgb"] * (nby * nbx), dtype=object)
+    zone[: nbx] = "nosta"                                  # first block row belongs to Stad
+    monkeypatch.setattr(norm, "block_radar", lambda *a: zone)
+    lid = norm.local_ids(out, epochs, NY, NX, xc=np.zeros(NX), yc=np.zeros(NY),
+                         steps={"nosta": ["202006"]})
+    a, b = lid.of("202005"), lid.of("202006")
+    assert (a[:nbx] != b[:nbx]).all() and (a[nbx:] == b[nbx:]).all()
+    assert (lid.of("201801") == lid.of("201901")).all()   # clamped before the first month
