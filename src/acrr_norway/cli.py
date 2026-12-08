@@ -10,6 +10,8 @@
   daily  --start 2026-12-03T06 --end 2026-12-04T06      one window, or
          --month 2026-11 [--end-hour 6] [--hours 24]   all windows ending in a month
          window statistics with QC (see acrr_norway.daily)
+  norm-hist --year 2022           step 1 of the percentile normalisation
+  norm --month 2022-01 [--exclude-years 2020,2023]   step 2 (see acrr_norway.norm)
 """
 from __future__ import annotations
 
@@ -71,6 +73,21 @@ def cmd_daily(args) -> int:
                              overwrite=args.overwrite, harmonize=not args.raw)
 
 
+def _years(text):
+    return {int(y) for y in text.replace(" ", "").split(",") if y} if text else set()
+
+
+def cmd_norm_hist(args) -> int:
+    from . import norm
+    return norm.build_hist(args.year, args.out, args.hours, args.overwrite)
+
+
+def cmd_norm(args) -> int:
+    from . import norm
+    y, m = (int(x) for x in args.month.split("-"))
+    return norm.normalise_month(y, m, args.out, _years(args.exclude_years), args.hours, args.overwrite)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="acrr_norway", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -106,6 +123,22 @@ def main(argv=None) -> int:
     pd.add_argument("--overwrite", action="store_true")
     pd.add_argument("--raw", action="store_true", help="do not harmonize old format")
     pd.set_defaults(func=cmd_daily)
+
+    pn = sub.add_parser("norm-hist", help="yearly block histograms of window totals")
+    pn.add_argument("--year", type=int, required=True)
+    pn.add_argument("--hours", type=int, default=24)
+    pn.add_argument("--out", default=DEFAULT_OUT)
+    pn.add_argument("--overwrite", action="store_true")
+    pn.set_defaults(func=cmd_norm_hist)
+
+    pm = sub.add_parser("norm", help="percentile-normalised totals for one month")
+    pm.add_argument("--month", required=True, help="YYYY-MM")
+    pm.add_argument("--exclude-years", default=None,
+                    help="comma-separated test/validation years kept out of all references")
+    pm.add_argument("--hours", type=int, default=24)
+    pm.add_argument("--out", default=DEFAULT_OUT)
+    pm.add_argument("--overwrite", action="store_true")
+    pm.set_defaults(func=cmd_norm)
 
     args = p.parse_args(argv)
     return args.func(args)

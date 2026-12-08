@@ -206,5 +206,12 @@ tools/           standalone checks
      patches but T ~0 -> nothing flagged). Anaprop masking switched on: wet pixel-hours
      with S >= 0.5 and T >= 0.25 (or T >= 0.45 without previous hour) -> missing
      (ANAPROP_ACTION; "zero" or "none" possible). anaprop_hours = hours removed.
-5. Quantile normalisation.
+5. Percentile normalisation (0009, `norm-hist` + `norm`): yearly histograms of the
+   window totals per 5x5 km block and dekad (dry < 0.2 mm + 40 log classes to 500 mm);
+   reference per block = same season (+-4 dekads) in +-3 years, same network epoch,
+   test/validation years excluded (`--exclude-years`, none by default; re-running
+   step 2 only takes minutes). Outputs total_pct, total_z (SPI-like), p_wet_ref,
+   n_ref in norm/YYYY/MM/acrr_24h_norm_*.nc (CF, lat/lon; to be joined with the daily
+   files in anemoi). A window belongs to the day it starts (06-06 -> first day).
+   Anaprop check of the full re-run (0008): 0.02-0.08 % of pixel-hours removed per year.
 6. (dropped: aggregation and zarr are done in anemoi-datasets.)
