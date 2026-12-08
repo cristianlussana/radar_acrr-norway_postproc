@@ -2,8 +2,9 @@
 """Drift check: raw versus percentile-normalised window statistics over the archive.
 
 For every N-th window (default 5) and three latitude bands, the share of valid
-pixel-windows above a raw threshold is compared with the share of normalised values
-with pct >= 0.9 (expected ~0.1 everywhere if the normalisation removes the drift).
+pixel-windows above a raw threshold is compared with the mean normalised percentile
+(<var>_pct), which is 0.5 by construction for continuous and discrete variables
+alike: departures that last much longer than a weather anomaly point to drift.
 12-month running means (NaN-aware), network epoch boundaries dashed.
 
   python3 tools/drift_check.py --png ~/acrr_drift_check.png
@@ -76,7 +77,7 @@ def main(argv=None) -> int:
                     m = ok & (lat >= lo) & (lat < hi)
                     n = m.sum()
                     series.setdefault((var, band), []).append(
-                        (t, np.mean(x[m] >= thr) if n else np.nan, np.mean(pc[m] >= 0.9) if n else np.nan))
+                        (t, np.mean(x[m] >= thr) if n else np.nan, np.mean(pc[m]) if n else np.nan))
     if not series:
         print("no data")
         return 1
@@ -96,8 +97,8 @@ def main(argv=None) -> int:
             ax[i, 0].plot(d, rolling([x[1] for x in r], n_roll), label=band)
             ax[i, 1].plot(d, rolling([x[2] for x in r], n_roll), label=band)
         ax[i, 0].set_ylabel(f"share {label}\n(raw)")
-        ax[i, 1].set_ylabel(f"share {var}_pct >= 0.9\n(normalised)")
-        ax[i, 1].axhline(0.1, color="k", lw=0.8, ls=":")
+        ax[i, 1].set_ylabel(f"mean {var}_pct\n(normalised)")
+        ax[i, 1].axhline(0.5, color="k", lw=0.8, ls=":")
     for a in ax.ravel():
         for b in epochs:
             a.axvline(dt.datetime.strptime(b, "%Y%m"), color="0.6", ls="--", lw=0.8)

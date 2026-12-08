@@ -377,6 +377,16 @@ def normalise_month(year: int, month: int, out: str, exclude: set[int], nhours: 
     if not todo:
         log(f"{year}-{month:02d}: all windows exist")
         return 0
+    # all histogram files must be in the current format (written by the same version)
+    for y in range(year - REF_YEARS, year + REF_YEARS + 1):
+        hp = hist_path(out, y)
+        if os.path.exists(hp):
+            with netCDF4.Dataset(hp) as nc:
+                missing = [v for v in VARS if f"counts_{v}" not in nc.variables]
+            if missing:
+                log(f"ERROR: {hp} has no counts for {missing} (old format or still being written): "
+                    f"re-run norm-hist --year {y} --overwrite first")
+                return 1
     epochs = load_epochs(out)
     if not epochs:
         log("WARNING: no static/epochs.csv: references not restricted to network epochs")
