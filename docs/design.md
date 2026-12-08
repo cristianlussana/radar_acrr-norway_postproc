@@ -214,4 +214,17 @@ tools/           standalone checks
    n_ref in norm/YYYY/MM/acrr_24h_norm_*.nc (CF, lat/lon; to be joined with the daily
    files in anemoi). A window belongs to the day it starts (06-06 -> first day).
    Anaprop check of the full re-run (0008): 0.02-0.08 % of pixel-hours removed per year.
+   * 0010: drift check of 0009 (12-month means by latitude band): raw share of
+     total >= 10 mm differs up to 2x between periods (north 0.005 in 2014-15 vs
+     0.010-0.012 in 2022-24), normalised share of pct >= 0.9 stays 0.07-0.12 around
+     the expected 0.1. Problem found: network boundaries cut the reference for the
+     whole country, so the short epochs (2010-01..09, 2026-07..) got poor references
+     (late 2026: 0.055-0.07). Fix: *local* epochs - a boundary only cuts the reference
+     in 5 km blocks whose coverage fraction changes by > 0.2 or whose nearest radar
+     changes (format change 2017-08 therefore cuts nowhere). Normalised variables now
+     total, max_1h (dry < 0.1 mm/h, 30 log classes to 47.62) and n_wet_1 (one class
+     per hour count; pct = middle of the class); outputs <var>_pct, <var>_z.
+     tools/drift_check.py: NaN-aware drift plot for the three variables.
+     Known limit: blocks whose data source changes without a coverage or nearest-radar
+     change (e.g. Stad sector now seen by Bømlo at far range) are not cut.
 6. (dropped: aggregation and zarr are done in anemoi-datasets.)

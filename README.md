@@ -44,6 +44,12 @@ python3 tools/animate_hours.py --start 2018-06-30T06 --end 2018-07-01T06 \
     --lat 59.5 --lon 4.0 --size 250 --out ~/anaprop_20180701.gif
 ```
 
+Drift check (raw vs normalised, 12-month means by latitude band):
+
+```bash
+python3 tools/drift_check.py --png ~/acrr_drift_check.png
+```
+
 The daily files are CF-1.8 with 2-D latitude/longitude and can be read by the
 anemoi-datasets `netcdf` source.
 
