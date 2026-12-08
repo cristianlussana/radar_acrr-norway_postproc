@@ -1,7 +1,8 @@
 """Detection of calibration / processing steps per radar (radar-only).
 
-For every radar, its *zone* is the set of pixels for which it is the nearest radar,
-between ZONE_MIN_KM and ZONE_MAX_KM from the site (where it usually provides the data).
+For every radar and network epoch in which it is active (static epoch files,
+attribute active_radars), its *zone* is the set of pixels for which it is the nearest
+*active* radar, between ZONE_MIN_KM and ZONE_MAX_KM from the site.
 From the monthly scans (static QC flags excluded) three monthly statistics are
 computed per zone:
 
@@ -10,14 +11,18 @@ computed per zone:
     inten  = total / hours >= 0.1 mm/h          (mean wet-hour intensity)
 
 The weather is removed by comparing each zone with its N_NEIGHBOURS nearest active
-radars:  r = log(stat_zone) - median(log(stat_neighbours)); the mean seasonal cycle
-of r is removed (calendar-month climatology) to give an anomaly series.  Binary
-segmentation finds mean shifts; a step is kept when it is >= MIN_STEP (in log, 0.26 =
-30 %), both segments last >= MIN_SEG months, and the shift is >= T_MIN robust standard
-errors (conservative: monthly anomalies are autocorrelated).
+radars:  r = log(stat_zone) - median(log(stat_neighbours)).  Per network epoch the
+calendar-month climatology of r is removed (anomaly a), and a is divided by the
+calendar-month noise level (robust spread over all years; the "heavy" statistic is
+much noisier in dry winter months).  Circular binary segmentation runs separately
+inside each network epoch (network changes are handled by the epochs themselves) and
+gives candidate steps (>= MIN_STEP in log, 0.26 = 30 %; >= MIN_SEG months on each
+side; >= T_MIN robust standard errors).  A candidate is kept when it is confirmed by
+at least two statistics within MERGE_MONTHS, or when one statistic alone shows it
+with t >= T_STRONG and a ratio of at least exp(STRONG_STEP).
 
-Output: OUT/static/steps.csv (radar, month of the new level, statistic, ratio, t) and
-steps.png.  norm.py uses the steps (union over statistics, merged within 2 months)
+Output: OUT/static/steps.csv (radar, month of the new level, statistic, ratio, t, kept)
+and steps.png.  norm.py uses the steps (union over statistics, merged within 2 months)
 as additional *local* boundaries in the blocks of that radar's zone.
 """
 from __future__ import annotations
@@ -39,6 +44,9 @@ MIN_STEP = 0.26           # log ratio (30 %)
 MIN_SEG = 6               # months
 T_MIN = 6.0
 MERGE_MONTHS = 2
+T_STRONG = 10.0
+STRONG_STEP = 0.405        # log(1.5)
+NOISE_FLOOR = 0.05
 STATS = ("wet", "heavy", "inten")
 I01, I1 = 0, 3            # indices of 0.1 and 1.0 in scan.THRESHOLDS
 
@@ -104,7 +112,8 @@ def detect(series: np.ndarray) -> list:
 
 
 def monthly_zone_stats(out: str):
-    """months, codes, sums[month, zone, (valid, wet01, wet1, total)]."""
+    """months, codes, sites, sums[month, zone, (valid, wet01, wet1, total)],
+    npix[month, zone], epoch index per month."""
     import netCDF4
     from .static import list_scans, _month_label, QC_CLUTTER, QC_HOT, QC_NOISY, QC_STRONG
     scans = list_scans(out)
@@ -115,29 +124,43 @@ def monthly_zone_stats(out: str):
         proj = nc["projection_utm"].getncattr("proj4") if "proj4" in nc["projection_utm"].ncattrs() else radars.UTM33
     sites = radars.site_xy(proj)
     codes = list(sites)
-    z = zones(xc, yc, sites)
-    zflat = z.ravel()
-    inz = zflat >= 0
     nz = len(codes)
     months = [_month_label(p) for p in scans]
-    sums = np.zeros((len(scans), nz, 4), np.float64)
-    # static QC masks per epoch
     epochs = []
     ep = os.path.join(out, "static", "epochs.csv")
     if os.path.exists(ep):
         with open(ep, newline="") as fh:
             epochs = list(csv.DictReader(fh))
-    masks = {}
     bad_bits = QC_CLUTTER | QC_HOT | QC_NOISY | QC_STRONG
-    for t, (path, mon) in enumerate(zip(scans, months)):
-        e = next((r for r in epochs if r["first_month"] <= mon <= r["last_month"]), None)
-        keep = inz.copy()
-        if e is not None:
-            if e["file"] not in masks:
+    per_epoch = {}
+
+    def epoch_maps(e):
+        key = e["file"] if e else None
+        if key not in per_epoch:
+            active = codes
+            keep = None
+            if e is not None:
                 with netCDF4.Dataset(os.path.join(out, "static", e["file"])) as nc:
                     nc.set_auto_mask(False)
-                    masks = {e["file"]: (nc["qc_static"][:].ravel() & bad_bits) == 0}
-            keep &= masks[e["file"]]
+                    keep = (nc["qc_static"][:].ravel() & bad_bits) == 0
+                    act = str(getattr(nc, "active_radars", "")).split()
+                    active = [c for c in codes if c in act] or codes
+            z_act = zones(xc, yc, {c: sites[c] for c in active}).ravel()
+            z = np.where(z_act >= 0, np.array([codes.index(c) for c in active] + [-1])[z_act], -1)
+            ok = z >= 0
+            if keep is not None:
+                ok &= keep
+            per_epoch.clear()
+            per_epoch[key] = (z, ok, np.bincount(z[ok], minlength=nz).astype(np.float64))
+        return per_epoch[key]
+
+    sums = np.zeros((len(scans), nz, 4), np.float64)
+    npix = np.zeros((len(scans), nz), np.float64)
+    eidx = np.zeros(len(scans), np.int32)
+    for t, (path, mon) in enumerate(zip(scans, months)):
+        e = next((r for r in epochs if r["first_month"] <= mon <= r["last_month"]), None)
+        eidx[t] = epochs.index(e) if e is not None else 0
+        z, ok, npx = epoch_maps(e)
         with netCDF4.Dataset(path) as nc:
             nc.set_auto_mask(False)
             nv = nc["n_valid"][:].ravel().astype(np.float64)
@@ -145,23 +168,22 @@ def monthly_zone_stats(out: str):
             w1 = nc["n_ge"][I1, :, :].ravel().astype(np.float64)
             tot = nc["total"][:].ravel().astype(np.float64)
         tot = np.where(np.isfinite(tot), tot, 0.0)
-        zz = zflat[keep]
+        zz = z[ok]
         for j, arr in enumerate((nv, w01, w1, tot)):
-            sums[t, :, j] = np.bincount(zz, weights=arr[keep], minlength=nz)
+            sums[t, :, j] = np.bincount(zz, weights=arr[ok], minlength=nz)
+        npix[t] = npx
         if t % 24 == 0:
             log(f"read {mon}")
-    npix = np.bincount(zflat[inz], minlength=nz).astype(np.float64)
-    return months, codes, sites, sums, npix
+    return months, codes, sites, sums, npix, eidx
 
 
-def anomalies(months, codes, sites, sums, npix):
-    """Anomaly series per zone and statistic: dict[(code, stat)] -> array(len(months))."""
+def anomalies(months, codes, sites, sums, npix, eidx):
+    """dict[(code, stat)] -> (a, zs): log anomaly and anomaly / calendar-month noise."""
     nv, w01, w1, tot = (sums[:, :, j] for j in range(4))
+    cal = np.array([int(m[4:6]) for m in months])
     with np.errstate(invalid="ignore", divide="ignore"):
-        hours = np.array([int(m[4:6]) for m in months])  # calendar month
         stats = {"wet": w01 / nv, "heavy": w1 / nv, "inten": tot / w01}
-        # zone active in a month: enough valid pixel-hours (~ 720 h x pixels)
-        active = nv >= MIN_VALID_FRAC * 720 * npix[None, :]
+        active = (npix > 0) & (nv >= MIN_VALID_FRAC * 720 * npix)
     xy = np.array([sites[c] for c in codes])
     d = np.hypot(xy[:, 0][:, None] - xy[:, 0][None, :], xy[:, 1][:, None] - xy[:, 1][None, :])
     out = {}
@@ -177,37 +199,90 @@ def anomalies(months, codes, sites, sums, npix):
                 if len(nb) < 2:
                     continue
                 r[t] = np.log(v[t, k]) - np.median(np.log(v[t, nb]))
-            # remove calendar-month climatology
-            a = r.copy()
+            a = np.full(len(months), np.nan)
+            for e in np.unique(eidx):                  # climatology per network epoch
+                seg = eidx == e
+                rs = r[seg]
+                if np.isfinite(rs).sum() == 0:
+                    continue
+                base = np.nanmedian(rs)
+                cl = np.full(13, base)
+                for m in range(1, 13):
+                    sel = seg & (cal == m) & np.isfinite(r)
+                    if sel.sum() >= 2:
+                        cl[m] = np.median(r[sel])
+                a[seg] = r[seg] - cl[cal[seg]]
+            scale = np.full(13, np.nan)
             for m in range(1, 13):
-                sel = (hours == m) & np.isfinite(r)
-                if sel.sum() >= 2:
-                    a[hours == m] = r[hours == m] - np.median(r[sel])
-            out[(c, s)] = a
+                sel = (cal == m) & np.isfinite(a)
+                if sel.sum() >= 4:
+                    scale[m] = max(1.4826 * np.median(np.abs(a[sel] - np.median(a[sel]))), NOISE_FLOOR)
+            sc = scale[cal]
+            sc = np.where(np.isfinite(sc), sc, np.nanmedian(scale) if np.isfinite(scale).any() else 1.0)
+            out[(c, s)] = (a, a / sc)
+    return out
+
+
+def candidates(a: np.ndarray, zs: np.ndarray, eidx: np.ndarray) -> list:
+    """Steps detected inside each network epoch: [(index, log step, t)].  The log step
+    is the difference of the medians of `a` after and before the cut."""
+    res = []
+    for e in np.unique(eidx):
+        idx = np.nonzero(eidx == e)[0]
+        found = detect(zs[idx])
+        if not found:
+            continue
+        cuts = sorted(f[0] for f in found)
+        bounds = [0] + cuts + [len(idx)]
+        tmap = {f[0]: f[2] for f in found}
+        seg_a = a[idx]
+        for i, c in enumerate(cuts):
+            before = seg_a[bounds[i]:c]
+            after = seg_a[c:bounds[i + 2]]
+            if np.isfinite(before).sum() and np.isfinite(after).sum():
+                step = np.nanmedian(after) - np.nanmedian(before)
+                if abs(step) >= MIN_STEP:
+                    res.append((int(idx[c]), float(step), float(tmap[c])))
+    return res
+
+
+def confirm(cands: list) -> list:
+    """cands: [(month index, stat, log step, t)] of one radar -> same list + kept flag."""
+    out = []
+    for i, (mi, st, step, t) in enumerate(cands):
+        others = {s2 for (m2, s2, _, _) in cands if s2 != st and abs(m2 - mi) <= MERGE_MONTHS}
+        strong = t >= T_STRONG and abs(step) >= STRONG_STEP
+        out.append((mi, st, step, t, bool(others) or strong))
     return out
 
 
 def run(out: str) -> int:
-    months, codes, sites, sums, npix = monthly_zone_stats(out)
-    an = anomalies(months, codes, sites, sums, npix)
+    months, codes, sites, sums, npix, eidx = monthly_zone_stats(out)
+    an = anomalies(months, codes, sites, sums, npix, eidx)
     rows = []
-    for (c, s), a in an.items():
-        for i, step, t in detect(a):
-            rows.append({"radar": c, "month": months[i], "stat": s,
-                         "ratio": f"{np.exp(step):.2f}", "t": f"{t:.1f}"})
+    for c in codes:
+        cands = []
+        for s in STATS:
+            a, zs = an[(c, s)]
+            cands += [(i, s, step, t) for i, step, t in candidates(a, zs, eidx)]
+        for mi, st, step, t, kept in confirm(cands):
+            rows.append({"radar": c, "month": months[mi], "stat": st, "ratio": f"{np.exp(step):.2f}",
+                         "t": f"{t:.1f}", "kept": int(kept)})
     rows.sort(key=lambda r: (r["radar"], r["month"], r["stat"]))
     sdir = os.path.join(out, "static")
     os.makedirs(sdir, exist_ok=True)
     p = os.path.join(sdir, "steps.csv")
     with open(p + ".tmp", "w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=["radar", "month", "stat", "ratio", "t"])
+        w = csv.DictWriter(fh, fieldnames=["radar", "month", "stat", "ratio", "t", "kept"])
         w.writeheader()
         w.writerows(rows)
     os.replace(p + ".tmp", p)
-    log(f"{len(rows)} steps -> {p}")
+    nk = sum(r["kept"] for r in rows)
+    log(f"{len(rows)} candidate steps, {nk} kept -> {p}")
     for r in rows:
-        log(f"  {r['radar']:6s} {r['month']} {r['stat']:6s} x{r['ratio']}  t={r['t']}")
-    plot(os.path.join(sdir, "steps.png"), months, codes, an, rows)
+        log(f"  {'KEPT' if r['kept'] else '    '} {r['radar']:6s} {r['month']} {r['stat']:6s} "
+            f"x{r['ratio']}  t={r['t']}")
+    plot(os.path.join(sdir, "steps.png"), months, codes, {k: v[0] for k, v in an.items()}, rows)
     return 0
 
 
@@ -225,13 +300,16 @@ def plot(path, months, codes, an, rows):
             ax[k].plot(t, an[(c, s)], color=col, lw=0.9, label=s)
         for r in rows:
             if r["radar"] == c:
-                ax[k].axvline(dt.datetime.strptime(r["month"], "%Y%m"), color="k", lw=1.2)
+                kept = int(r.get("kept", 1))
+                ax[k].axvline(dt.datetime.strptime(r["month"], "%Y%m"), color="k" if kept else "0.6",
+                              lw=1.4 if kept else 0.8, ls="-" if kept else "--")
         ax[k].axhline(0, color="0.5", lw=0.6)
         ax[k].set_ylabel(f"{c}\n{radars.RADARS[c][0]}", fontsize=8)
         ax[k].set_ylim(-1.5, 1.5)
         ax[k].grid(alpha=0.3)
     ax[0].legend(fontsize=7, ncol=3, loc="upper left")
-    fig.suptitle("log(zone / neighbouring radars), seasonal cycle removed; black: detected steps")
+    fig.suptitle("log(zone / neighbouring active radars), seasonal cycle removed per epoch; "
+                 "black: kept steps, grey dashed: rejected candidates")
     fig.tight_layout()
     fig.savefig(path, dpi=80)
     plt.close(fig)
@@ -246,7 +324,8 @@ def load_steps(out: str) -> dict:
     by = {}
     with open(p, newline="") as fh:
         for r in csv.DictReader(fh):
-            by.setdefault(r["radar"], set()).add(r["month"])
+            if str(r.get("kept", "1")) in ("1", "True"):
+                by.setdefault(r["radar"], set()).add(r["month"])
     merged = {}
     for c, ms in by.items():
         keep = []

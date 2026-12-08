@@ -240,4 +240,15 @@ tools/           standalone checks
      Trade-off: inside a short segment the reference has fewer years, so part of the
      real interannual signal of that segment is normalised away; detection is
      therefore conservative and listed for checking.
+   * 0013: first run gave 59 steps, many spurious: zones of radars not yet active
+     (norsg before 2025-08 = far range of Hasvik/Andøya/Berlevåg: x20 "steps" in 2012),
+     steps at network boundaries (neighbour set changes), and the noisy "heavy" statistic
+     in dry winter months (Hurum spring-up / autumn-down pairs). Fixes: zones from the
+     active radars of each epoch only; climatology per epoch and detection inside each
+     epoch; anomalies scaled by the calendar-month noise; a step is kept only if two
+     statistics agree within 2 months or one statistic has t >= 10 and >= x1.5
+     (steps.csv lists all candidates with kept = 0/1). Plausible steps in the first run:
+     Hasvik 2020-11 (wet x1.6, heavy x5), Røst 2025-02..10 episode (intensity x1.7: the
+     "north 2025" drift bump), Andøya 2020-05..2023-05 episode, Stad 2016-10 and 2025-06,
+     Hægebostad 2013-04.
 6. (dropped: aggregation and zarr are done in anemoi-datasets.)
