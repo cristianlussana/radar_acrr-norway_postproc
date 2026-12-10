@@ -85,3 +85,12 @@ def test_static_end_to_end(tmp_path, monkeypatch):
     from acrr_norway import steps
     assert steps.run(out) == 0
     assert open(os.path.join(sdir, "steps.csv")).read().startswith("radar,month,stat")
+
+
+def test_footprint_only_for_active_radars():
+    act = {"nohas": True, "norsg": False}
+    assert static.footprint_allowed("nohas", act, 500, 60000)
+    assert not static.footprint_allowed("norsg", act, 60000, 500)     # listed absent, not contributing
+    assert not static.footprint_allowed("nohas", act, 100, 60000)     # too short an absence
+    assert not static.footprint_allowed("nohas", act, 60000, 100)     # too few present hours
+    assert not static.footprint_allowed("nober", act, 500, 60000)     # unknown -> not active

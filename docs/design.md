@@ -189,7 +189,9 @@ tools/           standalone checks
    * Static: no epoch boundaries from coverage stops in the last 6 months (a long outage
      looks like a stop); known events are forced boundaries instead: 2017-08 (format)
      and 2026-07 (Stad sector 218-271 deg blanked since 2026-06-27, construction).
-     Footprints need >= 168 h absent AND present.
+     Footprints need >= 168 h absent AND present, and only for radars active in the
+     epoch (0016: Rassegalvarri, listed absent but not yet contributing in 2017-2025,
+     had a spurious 19k-pixel false-zero footprint masked on almost every day).
    * 0007: persistent-echo removals checked on 2014-07-24, 2018-07-01, 2017-02-15,
      2018-10-18: all clutter (anaprop sea/ground echoes under inversions), but large
      anaprop areas remain. Diagnostic indices per hour (qc.clutter_indices): texture

@@ -73,6 +73,17 @@ FOOT_RATIO = 0.25
 FOOT_MIN_FREQ = 0.01
 FOOT_MIN_SIZE = 50
 
+
+def footprint_allowed(code: str, active: dict, absent_hours: int, present_hours: int) -> bool:
+    """A footprint is computed only for a radar that is active in the epoch (its own
+    coverage is in the archive) and that is both absent and present for at least
+    FOOT_MIN_HOURS.  A radar that is listed as absent but does not contribute (e.g.
+    Rassegalvarri before 2025-08) has no outages to correct; its rare "present" hours
+    are a small, weather-dependent sample, and comparing with them flagged large
+    false-zero areas that were then masked on almost every day."""
+    return (bool(active.get(code, False)) and absent_hours >= FOOT_MIN_HOURS
+            and present_hours >= FOOT_MIN_HOURS)
+
 QC_CLUTTER, QC_SPOKE, QC_BLOCK, QC_HOT, QC_NOISY, QC_STRONG = 1, 2, 4, 8, 16, 32
 
 I01 = THRESHOLDS.index(0.1)
@@ -288,7 +299,7 @@ class EpochAccumulator:
         for j in range(nn):
             H = self.H[j]
             present = hours_with_lists - H
-            if H < FOOT_MIN_HOURS or present < FOOT_MIN_HOURS:
+            if not footprint_allowed(self.nodes[j], active, H, present):
                 continue
             V = self.V[j].astype(np.float64)
             with np.errstate(invalid="ignore", divide="ignore"):
