@@ -120,6 +120,25 @@ def save(fig, path):
     print("wrote", path)
 
 
+def ordinal(n: int) -> str:
+    return f"{n}" + ("th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
+
+
+def full_years(counts: dict) -> list:
+    """Years with at least a quarter of the median number of windows (drops e.g. the
+    single window of 2009 that ends on 2010-01-01)."""
+    if not counts:
+        return []
+    med = float(np.median(list(counts.values())))
+    return sorted(y for y, c in counts.items() if c >= 0.25 * med)
+
+
+def positive(v):
+    """Zeros as NaN, so that they are not drawn on a log axis."""
+    v = np.asarray(v, float)
+    return np.where(v > 0, v, np.nan)
+
+
 def daily_path(out, end):
     return os.path.join(out, "daily", f"{end:%Y}", f"{end:%m}", f"acrr_24h_{end:%Y%m%d%H}.nc")
 
@@ -314,7 +333,9 @@ def cmd_qcstats(args) -> int:
         with netCDF4.Dataset(p) as nc:
             nc.set_auto_mask(False)
             year = int(str(nc.window_start)[:4]) if "window_start" in nc.ncattrs() else int(os.path.basename(p)[9:13])
-            a = acc.setdefault(year, {k: 0.0 for k in ("valid", "frames", "hours") + tuple(v for v, _ in QC_VARS)})
+            a = acc.setdefault(year, {k: 0.0 for k in ("valid", "frames", "hours", "windows")
+                                      + tuple(v for v, _ in QC_VARS)})
+            a["windows"] += 1
             nv = read2d(nc, "n_valid")
             ok = np.isfinite(nv)
             a["valid"] += float(np.nansum(nv))
@@ -332,12 +353,13 @@ def cmd_qcstats(args) -> int:
             a["hours"] += float(getattr(nc, "n_hours_window", 24))
         if i % 200 == 0:
             print(f"{i}/{len(files)} {os.path.basename(p)}", flush=True)
-    years = sorted(acc)
+    years = full_years({y: a["windows"] for y, a in acc.items()})
     rows = []
     for y in years:
         a = acc[y]
         den = a["valid"] + sum(a[v] for v, _ in QC_VARS if v != "n_speckle_removed")
-        r = {"year": y, "frames_rejected_permille": 1000 * a["frames"] / max(a["hours"], 1)}
+        r = {"year": y, "windows": int(a["windows"]),
+             "frames_rejected_permille": 1000 * a["frames"] / max(a["hours"], 1)}
         for v, _ in QC_VARS:
             r[f"{v}_permille"] = 1000 * a[v] / den if den else np.nan
         rows.append(r)
@@ -349,10 +371,10 @@ def cmd_qcstats(args) -> int:
             w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in r.items()})
     print("wrote", csv_path)
     fig, ax = plt.subplots(figsize=(16 / 2.54, 7 / 2.54))
-    ax.plot(years, [r["frames_rejected_permille"] for r in rows], "k--", marker="s", ms=3,
+    ax.plot(years, positive([r["frames_rejected_permille"] for r in rows]), "ks", ms=4, ls="none",
             label="frame tests (1, 2): share of hours")
     for v, lab in QC_VARS:
-        ax.plot(years, [r[f"{v}_permille"] for r in rows], marker="o", ms=3, label=lab)
+        ax.plot(years, positive([r[f"{v}_permille"] for r in rows]), marker="o", ms=3, label=lab)
     from matplotlib.ticker import MaxNLocator, LogFormatter
     ax.set_yscale("log")
     ax.yaxis.set_major_formatter(LogFormatter(labelOnlyBase=False, minor_thresholds=(2, 0.5)))
@@ -361,7 +383,7 @@ def cmd_qcstats(args) -> int:
     ax.set_xlabel("year (window start)")
     ax.grid(alpha=0.3)
     ax.legend(fontsize=6.5, ncol=2, frameon=False, loc="upper left", bbox_to_anchor=(1.0, 1.0))
-    ax.set_title("data affected by each QC step" + ("" if args.step == 1 else f" (every {args.step}th window)"))
+    ax.set_title("data affected by each QC step" + ("" if args.step == 1 else f" (every {ordinal(args.step)} window)"))
     save(fig, args.png)
     return 0
 
@@ -390,24 +412,32 @@ def cmd_clim(args) -> int:
             t = read2d(nc, "total")
         ok = np.isfinite(t)
         s[ok] += t[ok]; n += ok
-        y = yr.setdefault(year, {"raw": [0.0, 0], "z": [0.0, 0.0, 0]})
+        y = yr.setdefault(year, {"windows": 0, "raw": [0.0, 0], "z": [0.0, 0.0, 0], "p": [0.0, 0, 0]})
+        y["windows"] += 1
         y["raw"][0] += float(t[ok].sum()); y["raw"][1] += int(ok.sum())
         pn = norm_path(args.out, end)
         if os.path.exists(pn):
             with netCDF4.Dataset(pn) as nc:
                 nc.set_auto_mask(False)
                 z = read2d(nc, "total_z")
+                pc = read2d(nc, "total_pct")
             z = z[np.isfinite(z)]
+            pc = pc[np.isfinite(pc)]
             y["z"][0] += float(z.sum()); y["z"][1] += float((z ** 2).sum()); y["z"][2] += z.size
+            y["p"][0] += float(pc.sum()); y["p"][1] += int((pc > 0.9).sum()); y["p"][2] += pc.size
         if i % 200 == 0:
             print(f"{i}/{len(files)} {os.path.basename(p)}", flush=True)
     enough = n >= 0.5 * n.max()
     annual = np.where(enough, s / np.maximum(n, 1) * 365.25, np.nan)
-    years = sorted(yr)
-    raw = np.array([yr[y]["raw"][0] / max(yr[y]["raw"][1], 1) for y in years])
-    zm = np.array([yr[y]["z"][0] / yr[y]["z"][2] if yr[y]["z"][2] else np.nan for y in years])
-    zs = np.array([np.sqrt(yr[y]["z"][1] / yr[y]["z"][2] - (yr[y]["z"][0] / yr[y]["z"][2]) ** 2)
-                   if yr[y]["z"][2] else np.nan for y in years])
+    years = full_years({y: v["windows"] for y, v in yr.items()})
+
+    def ratio(key, k, d):
+        return np.array([yr[y][key][k] / yr[y][key][d] if yr[y][key][d] else np.nan for y in years])
+    raw = ratio("raw", 0, 1)
+    zm = ratio("z", 0, 2)
+    zs = np.sqrt(np.maximum(ratio("z", 1, 2) - zm ** 2, 0))
+    pm = ratio("p", 0, 2)
+    p90 = ratio("p", 1, 2)
     fig = plt.figure(figsize=(16 / 2.54, 9 / 2.54))
     a0 = fig.add_axes([0.0, 0.05, 0.42, 0.88])
     sl = bbox(enough)
@@ -419,22 +449,25 @@ def cmd_clim(args) -> int:
     sites(a0)
     a0.set_title("(a) mean annual total")
     a1 = fig.add_axes([0.53, 0.15, 0.45, 0.75])
-    a1.plot(years, raw / np.nanmean(raw), "o-", color="0.4", ms=3, label="raw: mean total / all years")
-    a1.plot(years, zm, "o-", color="tab:blue", ms=3, label="mean of total_z")
-    a1.plot(years, zs, "s-", color="tab:green", ms=3, label="std of total_z")
-    a1.axhline(0, color="k", lw=0.5); a1.axhline(1, color="k", lw=0.5, ls=":")
+    a1.plot(years, raw / np.nanmean(raw), "o-", color="0.4", ms=3, label="raw total / mean of all years")
+    a1.plot(years, pm, "o-", color="tab:blue", ms=3, label="mean of total_pct (expected 0.5)")
+    a1.plot(years, p90, "s-", color="tab:green", ms=3, label="share of total_pct > 0.9 (expected 0.1)")
+    for ref in (1.0, 0.5, 0.1):
+        a1.axhline(ref, color="k", lw=0.5, ls=":")
     from matplotlib.ticker import MaxNLocator
     a1.xaxis.set_major_locator(MaxNLocator(integer=True))
+    a1.set_ylim(0, 1.5)
     a1.set_xlabel("year (window start)")
-    a1.legend(fontsize=6.5, frameon=False)
+    a1.legend(fontsize=6.5, frameon=False, loc="upper left")
     a1.grid(alpha=0.3)
     a1.set_title("(b) yearly means over the domain")
     save(fig, args.png)
     with open(os.path.splitext(os.path.expanduser(args.png))[0] + ".csv", "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["year", "raw_mean_total_mm", "mean_total_z", "std_total_z"])
-        for y, a, b, c in zip(years, raw, zm, zs):
-            w.writerow([y, f"{a:.4f}", f"{b:.4f}", f"{c:.4f}"])
+        w.writerow(["year", "windows", "raw_mean_total_mm", "mean_total_pct", "share_total_pct_gt_0.9",
+                    "mean_total_z", "std_total_z"])
+        for k, y in enumerate(years):
+            w.writerow([y, yr[y]["windows"]] + [f"{v[k]:.4f}" for v in (raw, pm, p90, zm, zs)])
     return 0
 
 

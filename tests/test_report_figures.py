@@ -94,4 +94,11 @@ def test_all_commands(tmp_path):
     for f in ("q.png", "w.png", "c.png", "s.png", "s.csv", "m.png", "m.csv"):
         assert (figs / f).stat().st_size > 0, f
     rows = (figs / "s.csv").read_text().splitlines()
-    assert rows[0].startswith("year,frames_rejected_permille") and len(rows) == 3   # 2021, 2022
+    assert rows[0].startswith("year,windows,frames_rejected_permille") and len(rows) == 3   # 2021, 2022
+
+
+def test_helpers():
+    assert rf.full_years({2009: 1, 2010: 365, 2011: 365, 2026: 330}) == [2010, 2011, 2026]
+    assert [rf.ordinal(n) for n in (1, 2, 3, 4, 11, 12, 13, 21, 22)] == \
+        ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd"]
+    assert np.isnan(rf.positive([0.0, 1.0])[0])
