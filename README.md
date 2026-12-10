@@ -51,6 +51,17 @@ Drift check (raw vs normalised, 12-month means by latitude band):
 python3 tools/drift_check.py --png ~/acrr_drift_check.png
 ```
 
+Figures for the report (`tools/report_figures.py`; quick ones on the login node,
+the ones that read the whole archive as a job, output in `$OUT/figures/`):
+
+```bash
+python3 tools/report_figures.py qmaps --epoch 5 --radar noand --png ~/fig_qmaps.png
+python3 tools/report_figures.py window --end 2023-08-08T06 --png ~/fig_window.png
+python3 tools/report_figures.py compare --end 2023-02-10T06 --lat 58.65 --lon 6.88 --png ~/fig_windfarm.png
+CMD="qcstats --step 3" qsub -v CMD jobs/report_figures.sh
+CMD="clim"             qsub -v CMD jobs/report_figures.sh
+```
+
 The daily files are CF-1.8 with 2-D latitude/longitude and can be read by the
 anemoi-datasets `netcdf` source.
 
