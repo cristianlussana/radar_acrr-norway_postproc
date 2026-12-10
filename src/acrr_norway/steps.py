@@ -307,11 +307,11 @@ def plot(path, months, codes, an, rows):
         ax[k].set_ylabel(f"{c}\n{radars.RADARS[c][0]}", fontsize=8)
         ax[k].set_ylim(-1.5, 1.5)
         ax[k].grid(alpha=0.3)
-    ax[0].legend(fontsize=7, ncol=3, loc="upper left")
+    ax[0].legend(fontsize=7, ncol=3, loc="upper left", framealpha=0.9)
     fig.suptitle("log(zone / neighbouring active radars), seasonal cycle removed per epoch; "
                  "black: kept steps, grey dashed: rejected candidates")
-    fig.tight_layout()
-    fig.savefig(path, dpi=80)
+    fig.tight_layout(rect=(0, 0, 1, 0.985))
+    fig.savefig(path, dpi=110)
     plt.close(fig)
     log(f"wrote {path}")
 

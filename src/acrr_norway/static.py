@@ -542,7 +542,8 @@ def plot_summary(path, rows, epochs):
     ax[1].plot(t, col("px_start_cov"), color="C2", label="start stable coverage")
     ax[1].plot(t, col("px_stop_cov"), color="C3", label="stop stable coverage")
     ax[1].axhline(EPOCH_MIN_PX, color="0.5", lw=0.8, ls=":")
-    ax[1].set_yscale("symlog", linthresh=100); ax[1].set_ylabel("pixels"); ax[1].legend(fontsize=8)
+    ax[1].set_yscale("symlog", linthresh=100); ax[1].set_ylim(bottom=0)
+    ax[1].set_ylabel("pixels"); ax[1].legend(fontsize=8)
     for thr in (0.1, 0.5, 1.0, 5.0):
         ax[2].plot(t, col(f"wet_{thr:g}"), label=f">= {thr:g} mm/h")
     ax[2].set_yscale("log"); ax[2].set_ylabel("wet-hour freq.\n(common region)")
@@ -550,17 +551,17 @@ def plot_summary(path, rows, epochs):
     ax[3].plot(t, col("wet_intensity"), color="C3")
     ax[3].set_ylabel("mean wet intensity\n(mm/h, >= 0.1)")
     ax[4].plot(t, col("n_hot_pix"), color="C4")
-    ax[4].set_yscale("symlog", linthresh=10); ax[4].set_ylabel("pixels >= 5% hours\nsaturated")
-    nn = [n for n in io.KNOWN_NODES if any(r.get(f"absent_{n}") for r in rows)]
+    ax[4].set_yscale("symlog", linthresh=10); ax[4].set_ylim(bottom=0); ax[4].set_ylabel("pixels >= 5% hours\nsaturated")
+    nn = [n for n in io.KNOWN_NODES if any(r.get(f"absent_{n}") not in (None, "", 0) for r in rows)]
     for n in nn:
-        ax[5].plot(t, [r.get(f"absent_{n}", 0) or np.nan for r in rows], ".", ms=3, label=n)
+        ax[5].plot(t, [float(r.get(f"absent_{n}") or 0) or np.nan for r in rows], ".", ms=3, label=n)
     ax[5].set_ylabel("hours radar absent"); ax[5].legend(fontsize=7, ncol=6)
     for a in ax:
         for e in epochs[1:]:
             a.axvline(dt.datetime.strptime(e["first_month"], "%Y%m"), color="0.4", lw=0.9, ls="--")
         a.grid(alpha=0.3)
     fig.suptitle("Radar ACRR-1h composite: monthly summary (dashed: network epochs)")
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0, 1, 0.985))
     fig.savefig(path, dpi=110)
     plt.close(fig)
     log(f"wrote {path}")

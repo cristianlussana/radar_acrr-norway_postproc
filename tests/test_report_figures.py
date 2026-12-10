@@ -91,7 +91,21 @@ def test_all_commands(tmp_path):
                            "--size", "30", "--png", str(figs / "c.png")]) == 0
     assert rf.main(base + ["qcstats", "--step", "1", "--png", str(figs / "s.png")]) == 0
     assert rf.main(base + ["clim", "--png", str(figs / "m.png")]) == 0
-    for f in ("q.png", "w.png", "c.png", "s.png", "s.csv", "m.png", "m.csv"):
+    assert rf.main(base + ["qmaps", "--epoch", "5", "--zoom", "70.5", "3.0", "10",
+                           "--png", str(figs / "qz.png")]) == 0
+    import csv
+    sdir = os.path.join(out, "static")
+    keys = ["month", "n_seen", "n_cov", "px_start_cov", "px_stop_cov", "wet_0.1", "wet_0.5", "wet_1",
+            "wet_5", "wet_intensity", "n_hot_pix", "absent_norsg"]
+    with open(os.path.join(sdir, "monthly_summary.csv"), "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=keys); w.writeheader()
+        for m in ("202201", "202202", "202203"):
+            w.writerow({k: (m if k == "month" else ("" if k == "absent_norsg" and m == "202201" else "5"))
+                        for k in keys})
+    with open(os.path.join(sdir, "epochs.csv"), "w", newline="") as fh:
+        fh.write("epoch,first_month,last_month\n0,202201,202202\n1,202203,202203\n")
+    assert rf.main(base + ["summary", "--png", str(figs / "sum.png")]) == 0
+    for f in ("q.png", "qz.png", "w.png", "c.png", "s.png", "s.csv", "m.png", "m.csv", "sum.png"):
         assert (figs / f).stat().st_size > 0, f
     rows = (figs / "s.csv").read_text().splitlines()
     assert rows[0].startswith("year,windows,frames_rejected_permille") and len(rows) == 3   # 2021, 2022

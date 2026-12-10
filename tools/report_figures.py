@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Figures for the report, from the outputs of the chain (OUT).
 
-  qmaps   --epoch 5 [--radar noand]      quality maps of one network epoch:
+  qmaps   --epoch 5 [--radar noand] [--zoom LAT LON SIZE_KM]
+                                         quality maps of one network epoch:
                                          azimuthal ratio, flags, footprint of a radar
+  summary                                re-plot static/monthly_summary.png from its CSV
   window  --end 2023-08-08T06            final products of one window: total, max_1h,
                                          n_wet_1, n_valid, total_pct, total_z
   compare --end 2023-02-10T06 --lat 58.65 --lon 6.88 [--size 120]
@@ -139,6 +141,26 @@ def positive(v):
     return np.where(v > 0, v, np.nan)
 
 
+def zoom_slices(xc, yc, lat, lon, size_km):
+    """Row/column slices of a box of size_km around (lat, lon)."""
+    from pyproj import Transformer
+    x0, y0 = Transformer.from_crs("EPSG:4326", radars.UTM33, always_xy=True).transform(lon, lat)
+    i0 = int(np.argmin(np.abs(xc - x0 / 1000))); j0 = int(np.argmin(np.abs(yc - y0 / 1000)))
+    h = int(size_km) // 2
+    return slice(max(j0 - h, 0), j0 + h), slice(max(i0 - h, 0), i0 + h)
+
+
+def cmd_summary(args) -> int:
+    """Re-plot static/monthly_summary.png from monthly_summary.csv and epochs.csv."""
+    from acrr_norway import static
+    sdir = os.path.join(args.out, "static")
+    rows = list(csv.DictReader(open(os.path.join(sdir, "monthly_summary.csv"))))
+    epochs = list(csv.DictReader(open(os.path.join(sdir, "epochs.csv"))))
+    static.plot_summary(os.path.expanduser(args.png), rows, epochs)
+    print("wrote", args.png)
+    return 0
+
+
 def daily_path(out, end):
     return os.path.join(out, "daily", f"{end:%Y}", f"{end:%m}", f"acrr_24h_{end:%Y%m%d%H}.nc")
 
@@ -171,13 +193,17 @@ def cmd_qmaps(args) -> int:
             fp = np.asarray(nc["footprint"][nodes.index(args.radar)])
         label = f"epoch {nc.epoch}: {nc.first_month}-{nc.last_month}"
     sl = bbox(cov)
+    if args.zoom:
+        sl = zoom_slices(xc, yc, *args.zoom)
     fig, ax = plt.subplots(1, 3, figsize=(16 / 2.54, 8.5 / 2.54))
     fig.subplots_adjust(wspace=0.04)
     background(ax[0], cov, xc, yc, sl)
     im = show(ax[0], np.where(cov, raz, np.nan), xc, yc, sl, cmap="RdBu_r", norm=LogNorm(0.25, 4))
-    cb = fig.colorbar(im, ax=ax[0], orientation="horizontal", fraction=0.05, pad=0.02)
+    cax = ax[0].inset_axes([0.08, 0.06, 0.5, 0.035])
+    cb = fig.colorbar(im, cax=cax, orientation="horizontal")
     log_ticks(cb, [0.25, 0.5, 1, 2, 4])
-    cb.set_label("azimuthal ratio $R_{az}$")
+    cb.ax.tick_params(labelsize=6)
+    cb.set_label("$R_{az}$", fontsize=7)
     ax[0].set_title("(a) azimuthal ratio")
     background(ax[1], cov, xc, yc, sl)
     cat = np.zeros(qcs.shape, np.float32)
@@ -236,14 +262,14 @@ def cmd_window(args) -> int:
               ("total_pct", "total_pct", dict(cmap="BrBG", vmin=0, vmax=1), False),
               ("total_z", "total_z", dict(cmap="BrBG", vmin=-3, vmax=3), False)]
     fig, ax = plt.subplots(2, 3, figsize=(16 / 2.54, 15 / 2.54))
-    fig.subplots_adjust(wspace=0.05, hspace=0.12)
+    fig.subplots_adjust(wspace=0.15, hspace=0.12)
     for k, (v, title, kw, wet_only) in zip(ax.ravel(), panels):
         a = f.get(v, nrm.get(v))
         background(k, cov, xc, yc, sl)
         if a is None:
             k.text(0.5, 0.5, "no norm file", transform=k.transAxes, ha="center")
         else:
-            a = np.where(a > 0, a, np.nan) if wet_only else a
+            a = np.where(a > 0, a, np.nan) if (wet_only or v == "n_valid") else a
             im = show(k, a, xc, yc, sl, **kw)
             cb = fig.colorbar(im, ax=k, orientation="horizontal", fraction=0.045, pad=0.02)
             if v == "total":
@@ -477,7 +503,10 @@ def main(argv=None) -> int:
     p.add_argument("--root", default=io.DEFAULT_ROOT, help="radar archive (compare only)")
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("qmaps"); a.add_argument("--epoch", type=int, required=True)
-    a.add_argument("--radar", default="noand"); a.set_defaults(func=cmd_qmaps)
+    a.add_argument("--radar", default="noand")
+    a.add_argument("--zoom", type=float, nargs=3, metavar=("LAT", "LON", "SIZE_KM"),
+                   help="show only a box around a point"); a.set_defaults(func=cmd_qmaps)
+    a = sub.add_parser("summary"); a.set_defaults(func=cmd_summary)
     a = sub.add_parser("window"); a.add_argument("--end", required=True); a.set_defaults(func=cmd_window)
     a = sub.add_parser("compare"); a.add_argument("--end", required=True)
     a.add_argument("--lat", type=float, required=True); a.add_argument("--lon", type=float, required=True)
