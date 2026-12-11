@@ -5,6 +5,12 @@
                                          quality maps of one network epoch:
                                          azimuthal ratio, flags, footprint of a radar
   summary                                re-plot static/monthly_summary.png from its CSV
+  anaprop --case 2018-06-30 59.5 4.0 --case 2023-08-07 61.0 10.0 [--size 250]
+                                         one row per case: hourly field, texture T,
+                                         stationarity S, field without anaprop-like
+                                         pixels; a date (YYYY-MM-DD) picks the hour with
+                                         the most anaprop-like pixels in the box (or the
+                                         wettest hour if there are none)
   window  --end 2023-08-08T06            final products of one window: total, max_1h,
                                          n_wet_1, n_valid, total_pct, total_z
   compare --end 2023-02-10T06 --lat 58.65 --lon 6.88 [--size 120]
@@ -148,6 +154,97 @@ def zoom_slices(xc, yc, lat, lon, size_km):
     i0 = int(np.argmin(np.abs(xc - x0 / 1000))); j0 = int(np.argmin(np.abs(yc - y0 / 1000)))
     h = int(size_km) // 2
     return slice(max(j0 - h, 0), j0 + h), slice(max(i0 - h, 0), i0 + h)
+
+
+def _anaprop_hour(t_end, lat, lon, size, root):
+    """Field, T, S and anaprop mask of the hour ending t_end in a box (km)."""
+    from pyproj import Transformer
+    from acrr_norway import qc
+    hrs = list(io.iter_hours(t_end - dt.timedelta(hours=2), t_end, root=root, log=None))
+    if not hrs or hrs[-1].end != io.to_sec(t_end):
+        return None
+    g = io.read_grid(hrs[-1].info.path)
+    xc = np.asarray(g["Xc"], float) / 1000.0
+    yc = np.asarray(g["Yc"], float) / 1000.0
+    x0, y0 = Transformer.from_crs("EPSG:4326", radars.UTM33, always_xy=True).transform(lon, lat)
+    i0 = int(np.argmin(np.abs(xc - x0 / 1000))); j0 = int(np.argmin(np.abs(yc - y0 / 1000)))
+    h, m = size // 2, 20                           # half size, margin for the filters
+    ny, nx = hrs[-1].data.shape
+    js, je = max(j0 - h - m, 0), min(j0 + h + m, ny)
+    is_, ie = max(i0 - h - m, 0), min(i0 + h + m, nx)
+    a = hrs[-1].data[js:je, is_:ie]
+    prev = hrs[-2].data[js:je, is_:ie] if len(hrs) > 1 and hrs[-2].end == hrs[-1].end - io.HOUR else None
+    T, S = qc.clutter_indices(a, prev)
+    ana = qc.anaprop_like(T, S) & (a >= qc.WET)
+    inner = (slice(j0 - h - js, j0 + h - js), slice(i0 - h - is_, i0 + h - is_))
+    sl = (slice(js + inner[0].start, js + inner[0].stop), slice(is_ + inner[1].start, is_ + inner[1].stop))
+    return dict(a=a[inner], T=T[inner], S=S[inner], ana=ana[inner], xc=xc, yc=yc, sl=sl,
+                n_ana=int(ana[inner].sum()), n_wet=int((a[inner] >= qc.WET).sum()))
+
+
+def cmd_anaprop(args) -> int:
+    from matplotlib.colors import LogNorm
+    plt = plt_setup()
+    rows = []
+    for text, lat, lon in args.case:
+        lat, lon = float(lat), float(lon)
+        if len(text) == 10:                        # a date: choose the hour
+            day = dt.datetime.strptime(text, "%Y-%m-%d")
+            best, key = None, None
+            for k in range(1, 25):
+                r = _anaprop_hour(day + dt.timedelta(hours=k), lat, lon, args.size, args.root)
+                if r is None:
+                    continue
+                kk = (r["n_ana"], r["n_wet"])
+                if key is None or kk > key:
+                    best, key, t_end = r, kk, day + dt.timedelta(hours=k)
+            r = best
+        else:
+            t_end = io.parse_date(text)
+            r = _anaprop_hour(t_end, lat, lon, args.size, args.root)
+        if r is None:
+            print("no data for", text)
+            return 1
+        print(f"{t_end:%Y-%m-%dT%H}: {r['n_ana']} anaprop-like of {r['n_wet']} wet pixels")
+        rows.append((t_end, r))
+    n = len(rows)
+    fig, ax = plt.subplots(n, 4, figsize=(16 / 2.54, (4.1 * n + 0.8) / 2.54), squeeze=False)
+    fig.subplots_adjust(wspace=0.05, hspace=0.1)
+    for k, (t_end, r) in enumerate(rows):
+        xc, yc, sl = r["xc"], r["yc"], r["sl"]
+        full = lambda v: _embed(v, sl, (yc.size, xc.size))
+        a = r["a"]
+        cov = np.isfinite(a)
+        panels = [(np.where(a > 0, a, np.nan), dict(cmap="viridis", norm=LogNorm(0.1, 20)), "hourly value (mm/h)"),
+                  (np.where(a > 0, r["T"], np.nan), dict(cmap="magma_r", vmin=0, vmax=0.8), "texture T"),
+                  (np.where(a > 0, r["S"], np.nan), dict(cmap="RdBu_r", vmin=-1, vmax=1), "stationarity S"),
+                  (np.where((a > 0) & ~r["ana"], a, np.nan), dict(cmap="viridis", norm=LogNorm(0.1, 20)),
+                   "without anaprop-like")]
+        for c, (v, kw, title) in enumerate(panels):
+            q = ax[k, c]
+            background(q, full(cov.astype(float)) > 0, xc, yc, sl)
+            im = show(q, full(v), xc, yc, sl, **kw)
+            if c == 0 and r["ana"].any():
+                q.contour(xc[sl[1]], yc[sl[0]], r["ana"].astype(float), levels=[0.5], colors="red", linewidths=0.5)
+            sites(q)
+            if k == 0:
+                q.set_title(title, fontsize=8)
+            if c in (0, 1, 2):
+                cax = q.inset_axes([0.06, 0.05, 0.5, 0.04])
+                cb = fig.colorbar(im, cax=cax, orientation="horizontal")
+                cb.ax.tick_params(labelsize=5)
+                if c == 0:
+                    log_ticks(cb, [0.1, 1, 10])
+        ax[k, 0].set_ylabel(f"{t_end - dt.timedelta(hours=1):%Y-%m-%d %H}-{t_end:%H} UTC\n"
+                            f"{r['n_ana']} of {r['n_wet']} wet px removed", fontsize=7)
+    save(fig, args.png)
+    return 0
+
+
+def _embed(v, sl, shape):
+    out = np.full(shape, np.nan, np.float32)
+    out[sl] = v
+    return out
 
 
 def cmd_summary(args) -> int:
@@ -507,6 +604,9 @@ def main(argv=None) -> int:
     a.add_argument("--zoom", type=float, nargs=3, metavar=("LAT", "LON", "SIZE_KM"),
                    help="show only a box around a point"); a.set_defaults(func=cmd_qmaps)
     a = sub.add_parser("summary"); a.set_defaults(func=cmd_summary)
+    a = sub.add_parser("anaprop"); a.add_argument("--case", nargs=3, action="append", required=True,
+                                                  metavar=("TIME_OR_DATE", "LAT", "LON"))
+    a.add_argument("--size", type=int, default=250, help="box size in km"); a.set_defaults(func=cmd_anaprop)
     a = sub.add_parser("window"); a.add_argument("--end", required=True); a.set_defaults(func=cmd_window)
     a = sub.add_parser("compare"); a.add_argument("--end", required=True)
     a.add_argument("--lat", type=float, required=True); a.add_argument("--lon", type=float, required=True)

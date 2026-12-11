@@ -105,7 +105,10 @@ def test_all_commands(tmp_path):
     with open(os.path.join(sdir, "epochs.csv"), "w", newline="") as fh:
         fh.write("epoch,first_month,last_month\n0,202201,202202\n1,202203,202203\n")
     assert rf.main(base + ["summary", "--png", str(figs / "sum.png")]) == 0
-    for f in ("q.png", "qz.png", "w.png", "c.png", "s.png", "s.csv", "m.png", "m.csv", "sum.png"):
+    assert rf.main(base + ["anaprop", "--case", "2022-01-02", "71.0", "3.0",
+                           "--case", "2022-01-02T12", "71.0", "3.0", "--size", "20",
+                           "--png", str(figs / "ana.png")]) == 0
+    for f in ("q.png", "qz.png", "w.png", "c.png", "s.png", "s.csv", "m.png", "m.csv", "sum.png", "ana.png"):
         assert (figs / f).stat().st_size > 0, f
     rows = (figs / "s.csv").read_text().splitlines()
     assert rows[0].startswith("year,windows,frames_rejected_permille") and len(rows) == 3   # 2021, 2022
